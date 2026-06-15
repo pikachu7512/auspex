@@ -1,0 +1,132 @@
+// Command auspex is the single binary every Auspex replica runs.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"auspex/internal/argo"
+	"auspex/internal/ingest"
+	"auspex/internal/store"
+	"auspex/internal/watch"
+)
+
+var version = "dev"
+
+func main() {
+	addr := flag.String("addr", envOr("AUSPEX_ADDR", ":8081"), "HTTP listen address")
+	replica := flag.String("replica", envOr("AUSPEX_REPLICA", hostname()), "replica ID, unique per process")
+	showVersion := flag.Bool("version", false, "print version and exit")
+	flag.Parse()
+
+	if *showVersion {
+		fmt.Println("auspex", version)
+		return
+	}
+
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("replica", *replica)
+	if err := run(log, *addr, *replica); err != nil {
+		log.Error("exiting", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(log *slog.Logger, addr, replica string) error {
+	dbURL := os.Getenv("DATABASE_URL")
+	secret := os.Getenv("GITHUB_WEBHOOK_SECRET")
+	if dbURL == "" || secret == "" {
+		return errors.New("DATABASE_URL and GITHUB_WEBHOOK_SECRET must be set (see .env.example)")
+	}
+	checkInterval, err := time.ParseDuration(envOr("AUSPEX_CHECK_INTERVAL", "60s"))
+	if err != nil {
+		return fmt.Errorf("AUSPEX_CHECK_INTERVAL: %w", err)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	db, err := store.Open(ctx, dbURL)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	rollouts, err := argo.New(os.Getenv("AUSPEX_KUBE_CONTEXT"))
+	if err != nil {
+		return err
+	}
+
+	github := &ingest.GitHub{
+		DB:               db,
+		Secret:           []byte(secret),
+		DefaultNamespace: envOr("AUSPEX_NAMESPACE", "otel-demo"),
+		Log:              log,
+	}
+	runner := &watch.Runner{
+		DB:       db,
+		Rollouts: rollouts,
+		Replica:  replica,
+		Log:      log,
+		Config:   watch.Config{CheckInterval: checkInterval},
+	}
+
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           newMux(replica, github),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	var wg sync.WaitGroup
+	wg.Go(func() { runner.Run(ctx) })
+	go func() {
+		log.Info("listening", "addr", addr, "version", version)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error("server failed", "err", err)
+			stop()
+		}
+	}()
+
+	<-ctx.Done()
+	log.Info("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err = srv.Shutdown(shutdownCtx)
+	wg.Wait()
+	return err
+}
+
+func newMux(replica string, github http.Handler) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"status":"ok","replica":%q,"version":%q}`+"\n", replica, version)
+	})
+	if github != nil {
+		mux.Handle("POST /webhooks/github", github)
+	}
+	return mux
+}
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func hostname() string {
+	h, err := os.Hostname()
+	if err != nil {
+		return "unknown"
+	}
+	return h
+}

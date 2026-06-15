@@ -1,0 +1,86 @@
+# Grafana dashboard "Auspex · canary vs stable", picked up by the demo Grafana's
+# sidecar (label grafana_dashboard=1). Each line is one ReplicaSet, i.e. one
+# version of the service. Check which hash is the canary with
+#   kubectl argo rollouts get rollout <service> -n otel-demo
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-auspex-canary
+  namespace: otel-demo
+  labels:
+    grafana_dashboard: "1"
+data:
+  auspex-canary.json: |
+    {
+      "uid": "auspex-canary",
+      "title": "Auspex · canary vs stable",
+      "tags": ["auspex"],
+      "timezone": "browser",
+      "refresh": "30s",
+      "time": { "from": "now-30m", "to": "now" },
+      "schemaVersion": 39,
+      "templating": {
+        "list": [
+          {
+            "name": "service",
+            "type": "custom",
+            "query": "product-catalog",
+            "current": { "text": "product-catalog", "value": "product-catalog" }
+          }
+        ]
+      },
+      "panels": [
+        {
+          "id": 1, "type": "timeseries", "title": "Canary share of requests (%)",
+          "gridPos": { "x": 0, "y": 0, "w": 24, "h": 7 },
+          "datasource": { "type": "prometheus", "uid": "webstore-metrics" },
+          "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100 } },
+          "targets": [
+            {
+              "refId": "A",
+              "legendFormat": "{{k8s_replicaset_name}}",
+              "expr": "100 * sum by (k8s_replicaset_name) (rate(traces_span_metrics_calls_total{service_name=\"$service\", span_kind=\"SPAN_KIND_SERVER\"}[2m])) / ignoring(k8s_replicaset_name) group_left sum(rate(traces_span_metrics_calls_total{service_name=\"$service\", span_kind=\"SPAN_KIND_SERVER\"}[2m]))"
+            }
+          ]
+        },
+        {
+          "id": 2, "type": "timeseries", "title": "Requests per second",
+          "gridPos": { "x": 0, "y": 7, "w": 8, "h": 9 },
+          "datasource": { "type": "prometheus", "uid": "webstore-metrics" },
+          "fieldConfig": { "defaults": { "unit": "reqps" } },
+          "targets": [
+            {
+              "refId": "A",
+              "legendFormat": "{{k8s_replicaset_name}}",
+              "expr": "sum by (k8s_replicaset_name) (rate(traces_span_metrics_calls_total{service_name=\"$service\", span_kind=\"SPAN_KIND_SERVER\"}[2m]))"
+            }
+          ]
+        },
+        {
+          "id": 3, "type": "timeseries", "title": "Error rate (%)",
+          "gridPos": { "x": 8, "y": 7, "w": 8, "h": 9 },
+          "datasource": { "type": "prometheus", "uid": "webstore-metrics" },
+          "fieldConfig": { "defaults": { "unit": "percent", "min": 0 } },
+          "targets": [
+            {
+              "refId": "A",
+              "legendFormat": "{{k8s_replicaset_name}}",
+              "expr": "100 * sum by (k8s_replicaset_name) (rate(traces_span_metrics_calls_total{service_name=\"$service\", span_kind=\"SPAN_KIND_SERVER\", status_code=\"STATUS_CODE_ERROR\"}[2m])) / sum by (k8s_replicaset_name) (rate(traces_span_metrics_calls_total{service_name=\"$service\", span_kind=\"SPAN_KIND_SERVER\"}[2m]))"
+            }
+          ]
+        },
+        {
+          "id": 4, "type": "timeseries", "title": "p95 latency",
+          "gridPos": { "x": 16, "y": 7, "w": 8, "h": 9 },
+          "datasource": { "type": "prometheus", "uid": "webstore-metrics" },
+          "fieldConfig": { "defaults": { "unit": "ms" } },
+          "targets": [
+            {
+              "refId": "A",
+              "legendFormat": "{{k8s_replicaset_name}}",
+              "expr": "histogram_quantile(0.95, sum by (k8s_replicaset_name, le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name=\"$service\", span_kind=\"SPAN_KIND_SERVER\"}[2m])))"
+            }
+          ]
+        }
+      ]
+    }

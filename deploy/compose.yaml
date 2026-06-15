@@ -1,0 +1,28 @@
+# Auspex's own services, outside the kind cluster. Replicas run here too from
+# week 5, so the chaos tests can `docker kill` / `docker pause` them.
+name: auspex
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: auspex
+      POSTGRES_PASSWORD: auspex
+      POSTGRES_DB: auspex
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U auspex -d auspex"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+
+volumes:
+  pgdata:

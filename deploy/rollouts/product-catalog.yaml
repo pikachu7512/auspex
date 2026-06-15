@@ -1,0 +1,96 @@
+# product-catalog as an Argo Rollout, with Linkerd doing the traffic split.
+#
+#   frontend / checkout / recommendation
+#        │ gRPC to Service "product-catalog:8080"
+#        ▼
+#   Linkerd proxy reads GRPCRoute "product-catalog" ── weights set by Argo
+#        ├─ (100 - w)% ─▶ Service product-catalog-stable ─▶ stable pods (v1)
+#        └─        w% ─▶ Service product-catalog-canary ─▶ canary pods (v2)
+#
+# Argo adds a rollouts-pod-template-hash selector to the stable and canary
+# Services, so each one points at exactly one version.
+#
+# The pod template stays in the Helm chart's Deployment (workloadRef). Argo
+# scales that Deployment to 0 once the Rollout is healthy. To ship a new version,
+# change the Deployment's pod template, e.g.
+#   kubectl -n otel-demo set env deploy/product-catalog DEPLOY_MARKER=v2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: product-catalog-stable
+  namespace: otel-demo
+spec:
+  selector:
+    opentelemetry.io/name: product-catalog
+  ports:
+    - name: grpc
+      port: 8080
+      targetPort: 8080
+      appProtocol: kubernetes.io/h2c
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: product-catalog-canary
+  namespace: otel-demo
+spec:
+  selector:
+    opentelemetry.io/name: product-catalog
+  ports:
+    - name: grpc
+      port: 8080
+      targetPort: 8080
+      appProtocol: kubernetes.io/h2c
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata:
+  name: product-catalog
+  namespace: otel-demo
+spec:
+  parentRefs:
+    # GAMMA: attaching to a Service (not a Gateway) makes this a mesh route.
+    - group: core
+      kind: Service
+      name: product-catalog
+      port: 8080
+  rules:
+    - backendRefs:
+        - name: product-catalog-stable
+          port: 8080
+          weight: 100
+        - name: product-catalog-canary
+          port: 8080
+          weight: 0
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: product-catalog
+  namespace: otel-demo
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  workloadRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: product-catalog
+    scaleDown: onsuccess
+  strategy:
+    canary:
+      stableService: product-catalog-stable
+      canaryService: product-catalog-canary
+      trafficRouting:
+        plugins:
+          argoproj-labs/gatewayAPI:
+            grpcRoute: product-catalog
+            namespace: otel-demo
+      steps:
+        - setWeight: 5
+        - pause: { duration: 5m }
+        - setWeight: 25
+        - pause: { duration: 5m }
+        - setWeight: 50
+        - pause: { duration: 5m }
+        # then 100%

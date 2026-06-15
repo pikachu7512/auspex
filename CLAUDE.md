@@ -1,0 +1,130 @@
+# Auspex
+
+Auspex watches canary deploys, pauses a rollout when the canary is statistically
+worse than stable, uses an AI agent to name the PR/file that caused it, and waits
+for a human to approve rollback in Slack. Solo project, ~10 weeks, Go.
+
+**Always call it Auspex** — never "Deploy Guard" or "the guard" (old working name).
+
+## Source of truth
+
+- Design doc: `docs/design.pdf` (12 pages). Diagrams on pages 2, 4 and 11 are
+  images: render them to PNG to read them (PDFKit via a small Swift script works;
+  poppler is not installed).
+- Deviations from the doc: `docs/decisions.md` — update it when a decision changes.
+
+## Architecture in one paragraph
+
+Three replicas of one Go binary (`cmd/auspex`) share all state in Postgres. Each
+deploy is a "watch" owned by one replica via a lease (renew every 5 s, expire after
+15 s) with a fencing token incremented on every claim; stale tokens are rejected.
+Watch states: Received → Gather context → Watching canary → Healthy, or
+→ (3 bad checks in a row) Paused → AI investigating → Awaiting approval →
+Rolled back / Flag turned off / resume. Statistics (two-proportion/Fisher,
+Mann–Whitney U, alpha 0.01, ≥200 requests) decide pausing; the AI only explains.
+Actions go through an outbox with idempotency keys. Six tables: webhook_deliveries,
+watches, checks, verdicts, outbox, audit_log.
+
+Environment: local kind cluster running the OpenTelemetry Demo shop (minimal mode),
+Argo Rollouts (5→25→50→100%), Prometheus, Grafana; Sentry (sentry.io cloud),
+Slack, Linear, flagd, GitHub App. Models: Claude Haiku 5.5 default, Sonnet 5.5 when
+overlapping deploys make blame ambiguous.
+
+## Plan (doc page 11)
+
+| Week | Phase | Gate |
+|---|---|---|
+| 1–2 | Cluster and canary: kind, OTel Demo, Argo, Grafana | Canary runs by hand |
+| 3 | Single-replica service: webhooks, queue, state machine | |
+| 4 | Canary analysis: statistical tests, auto-pause | |
+| 5 | Replicas and leases: takeover, kill-a-replica demo | |
+| 6 | Fencing and exactly-once: outbox, idempotency, chaos tests | Survives replica crashes |
+| 7 | AI agent: 8 tools, verdict, blame | |
+| 8 | Slack and actions: buttons, rollback, Linear | |
+| 9 | Scenarios and results: 20 scenarios, results table | |
+| 10 | Ship it: README, diagrams, demo video | Shipped |
+
+## Status (as of 2026-12-12)
+
+Done:
+- Repo layout: `cmd/auspex`, `internal/{ingest,queue,lease,watch,analyzer,agent,executor,audit}`,
+  `migrations`, `deploy/{kind,helm-values,rollouts}`, `scenarios`, `chaos`, `docs`.
+- `cmd/auspex/main.go`: wires everything; needs `DATABASE_URL` and
+  `GITHUB_WEBHOOK_SECRET` (local `.env`, git-ignored, has a random dev secret).
+- `deploy/kind/cluster.yaml`: single-node cluster `auspex`; host 8080 → shop, 9090 → Prometheus.
+- `Makefile`: tools-check, `up` (= cluster-up stack-up mesh-up rollouts-up), cluster-down,
+  helm-repos, linkerd-cli, stack-status, db-up/db-down/db-psql, build, test, run,
+  hook (SERVICE=, PR=).
+- Installed via Homebrew: go 1.27, kind, kubectl, helm, kubectl-argo-rollouts, gh,
+  k9s, libpq (psql not on PATH yet). VS Code Go extension + gopls installed.
+- git initialised on `main`; nothing committed yet. No git user.name set.
+- OrbStack 2.2.5 installed (Docker 29.8.2), VM memory capped at 9 GB
+  (`orbctl config set memory_mib 9216`). `docker` is at /usr/local/bin.
+- kind cluster `auspex` created (Kubernetes v1.37.0), context `kind-auspex`.
+- `make stack-up` installed Argo Rollouts (chart 2.43.12, ns `argo-rollouts`) and the
+  OTel Demo (chart 0.43.1 / app 3.2.0, ns `otel-demo`, release `otel`) in minimal mode.
+  Uses the demo's own Prometheus/Grafana/Jaeger (no kube-prometheus-stack). All pods
+  Running; cluster ≈ 3.5 GB. Shop http://localhost:8080, Grafana /grafana, Jaeger
+  /jaeger/ui, Locust /loadgen, Prometheus http://localhost:9090.
+- Metrics to use: `traces_span_metrics_calls_total{service_name, span_name, span_kind,
+  status_code, k8s_pod_name, k8s_replicaset_name, service_version}` and
+  `traces_span_metrics_duration_milliseconds_*`. Canary vs stable = `k8s_replicaset_name`
+  (`<rollout>-<pod-template-hash>`; hashes from the Rollout's status).
+- Traffic splitting: Gateway API CRDs v1.6.3, Linkerd edge-26.12.2 (CLI at `bin/linkerd`),
+  whole `otel-demo` namespace meshed with native sidecars, except the OTel collector
+  (must stay unmeshed or pod labels are lost). Argo Rollouts has the Gateway API plugin.
+- `deploy/rollouts/product-catalog.yaml`: Rollout (workloadRef → chart Deployment, which
+  Argo scales to 0), stable/canary Services, GRPCRoute. Steps 5/25/50/100%, 5 min pauses.
+  Ship a version: `kubectl -n otel-demo set env deploy/product-catalog DEPLOY_MARKER=vN`.
+- Grafana dashboard "Auspex · canary vs stable" (`deploy/grafana/`), at
+  http://localhost:8080/grafana/d/auspex-canary — canary share, req/s, error %, p95 per ReplicaSet.
+- **Week-2 gate passed (2026-12-12).** v2 canary: route 95/5 → measured 5.7% on the
+  canary, then promoted to 100%. v3 (wrong DB password) crash-looped on start; Argo kept
+  its traffic at 0% even at the 5% step, and `abort` left v2 serving. Lesson for Auspex:
+  a crash-looping canary gets no traffic, so detect it from pod restarts, not request stats.
+- Gotcha: `kubectl set env` can reorder env vars, which changes the pod-template hash and
+  starts a new canary even when the settings are the same.
+
+- **Week 3 done (2026-12-12): single-replica service.**
+  - Postgres 18 in Docker (`deploy/compose.yaml`, `make db-up`), dbs `auspex` + `auspex_test`.
+  - `migrations/0001_init.sql`: the six tables (lease/fencing columns already there),
+    append-only trigger on audit_log; applied at startup (`internal/store`).
+  - `internal/ingest`: `POST /webhooks/github` — HMAC-SHA256 check, delivery-ID dedupe,
+    `deployment_status`=success → watch (payload `{"service","rollout"?,"namespace"?,"pr"?}`).
+  - `internal/queue`: `ClaimNext` with FOR UPDATE SKIP LOCKED on watches.
+  - `internal/watch`: states + allowed transitions (`state.go`), save + audit in one tx
+    (`watch.go`), `Runner` (`runner.go`): received → gathering_context (reads canary/stable
+    hashes from Argo) → watching (every AUSPEX_CHECK_INTERVAL; ends healthy / rolled_back
+    on external abort / superseded). Argo errors → retry with backoff, never decide.
+  - `internal/argo`: reads Rollout status via client-go dynamic client.
+  - `cmd/fakehook`: sends signed test webhooks (`make hook`), incl. `-repeat`, `-bad-signature`.
+  - 21 tests pass (`make test`, integration tests use `auspex_test`, `-p 1`).
+  - End-to-end on the real cluster: webhook answered in 19 ms, replays ignored, bad
+    signature 401, watch followed product-catalog canary fb467cbb6 to healthy.
+
+Next:
+1. Week 4: canary analysis — in the Watching step, query Prometheus for canary vs stable
+   (by `k8s_replicaset_name`), two-proportion/Fisher + Mann–Whitney U, alpha 0.01,
+   ≥200 requests, 3 worse in a row → pause (plus hard failures: canary restarts, >20% errors).
+   Raise load-generator traffic first.
+
+Known concerns:
+- Traffic is low (5 Locust users): product-catalog ≈ 1.4 req/s, so a 5% canary gets
+  ~20 requests in 5 min, far below the design's ≥200. Raise `LOCUST_USERS` (and check
+  memory) before week 4.
+- Helm upgrades of the demo will set the product-catalog Deployment back to 1 replica;
+  Argo scales it to 0 again only after the next successful rollout. Harmless (the
+  route ignores those pods) but untidy.
+- Collector logs OpAMP connection errors (opamp-server is disabled); harmless.
+
+Open questions for the user:
+- GitHub username → rename Go module from `auspex` to `github.com/<user>/auspex`.
+- Confirm Slack Socket Mode and sentry.io cloud (marked pending in decisions.md).
+- Do they already have Slack, Sentry, Anthropic API accounts?
+- Add `/opt/homebrew/opt/libpq/bin` to PATH in ~/.zshrc? (not done; ask)
+
+## Working conventions
+
+- Machine: Apple Silicon, 16 GB RAM — keep memory use low (Docker VM 8–10 GB).
+- Secrets only in `.env` (git-ignored); `.env.example` lists them.
+- Commit only when the user asks.

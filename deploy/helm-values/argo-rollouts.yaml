@@ -1,0 +1,22 @@
+# Argo Rollouts — chart argo/argo-rollouts, namespace argo-rollouts.
+# One controller replica; the dashboard is reached with
+#   kubectl argo rollouts dashboard   (http://localhost:3100)
+controller:
+  replicas: 1
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 256Mi }
+  metrics:
+    enabled: true
+  # Gateway API plugin: Argo edits the weights in a GRPCRoute/HTTPRoute and
+  # Linkerd (GAMMA mode) carries out the split per request.
+  trafficRouterPlugins:
+    - name: argoproj-labs/gatewayAPI
+      location: https://github.com/argoproj-labs/rollouts-plugin-trafficrouter-gatewayapi/releases/download/v0.18.0/gatewayapi-plugin-linux-arm64
+      sha256: bf1a49a6bc052d4f1ad68b347bd0c365895f3d10cbe95b04f0ec015a558bf44a
+
+dashboard:
+  enabled: true
+  resources:
+    requests: { cpu: 20m, memory: 32Mi }
+    limits: { memory: 128Mi }

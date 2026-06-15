@@ -1,0 +1,67 @@
+# OpenTelemetry Demo — chart open-telemetry/opentelemetry-demo, namespace otel-demo.
+# "Minimal mode" for a 16 GB laptop (see docs/decisions.md).
+#
+# Kept: the shop services Auspex watches, flagd, Kafka (checkout publishes to it),
+# the collector, Jaeger, and the bundled Prometheus + Grafana (these replace
+# kube-prometheus-stack: the shop's metrics arrive here over OTLP anyway).
+#
+# Ports on the Mac (via kind extraPortMappings in deploy/kind/cluster.yaml):
+#   http://localhost:8080            shop          (frontend-proxy, NodePort 30080)
+#   http://localhost:8080/grafana    Grafana
+#   http://localhost:8080/jaeger/ui  Jaeger
+#   http://localhost:8080/loadgen    load generator (Locust)
+#   http://localhost:9090            Prometheus    (NodePort 30090)
+
+components:
+  frontend-proxy:
+    service:
+      type: NodePort
+      nodePort: 30080
+
+  load-generator:
+    envOverrides:
+      # Headless-browser traffic runs Chromium in the pod: heavy, not needed.
+      - name: LOCUST_BROWSER_TRAFFIC_ENABLED
+        value: "false"
+    resources:
+      limits:
+        memory: 512Mi
+
+  # Not needed for Auspex: AI chatbot stack, docs, OpAMP, Kafka consumers.
+  chatbot:
+    enabled: false
+  agent:
+    enabled: false
+  mcp:
+    enabled: false
+  telemetry-docs:
+    enabled: false
+  opamp-server:
+    enabled: false
+  accounting:
+    enabled: false
+  fraud-detection:
+    enabled: false
+
+prometheus:
+  server:
+    retention: 2d
+    service:
+      type: NodePort
+      nodePort: 30090
+
+# Logs went to OpenSearch (~1.1 GB). Disabled; the collector only prints logs.
+opensearch:
+  enabled: false
+
+opentelemetry-collector:
+  # Keep the collector out of the Linkerd mesh: behind a proxy every connection
+  # arrives from localhost, so k8sattributes can't tell which pod sent the
+  # telemetry and canary vs stable labels (k8s_replicaset_name) are lost.
+  podAnnotations:
+    linkerd.io/inject: disabled
+  config:
+    service:
+      pipelines:
+        logs:
+          exporters: [debug]

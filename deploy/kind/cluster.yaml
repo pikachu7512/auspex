@@ -1,0 +1,15 @@
+# Single-node kind cluster: one node keeps memory low on a 16 GB laptop.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: auspex
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      # OTel Demo frontend-proxy (shop UI, load generator, Grafana, Jaeger)
+      - containerPort: 30080
+        hostPort: 8080
+        protocol: TCP
+      # Prometheus
+      - containerPort: 30090
+        hostPort: 9090
+        protocol: TCP
