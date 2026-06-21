@@ -13,14 +13,19 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"auspex/internal/analyzer"
+	"auspex/internal/prom"
 	"auspex/internal/testdb"
 )
 
-// fakeRollouts returns whatever status the test sets.
+// fakeRollouts returns whatever status the test sets and records pauses.
 type fakeRollouts struct {
-	mu  sync.Mutex
-	st  RolloutStatus
-	err error
+	mu       sync.Mutex
+	st       RolloutStatus
+	err      error
+	restarts int
+	pauseErr error
+	pauses   int
 }
 
 func (f *fakeRollouts) set(st RolloutStatus, err error) {
@@ -35,9 +40,41 @@ func (f *fakeRollouts) Get(context.Context, string, string) (RolloutStatus, erro
 	return f.st, f.err
 }
 
+func (f *fakeRollouts) Pause(context.Context, string, string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.pauseErr != nil {
+		return f.pauseErr
+	}
+	f.pauses++
+	return nil
+}
+
+func (f *fakeRollouts) PodRestarts(context.Context, string, string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.restarts, nil
+}
+
+// fakeMetrics returns whatever samples the test sets (default: no traffic).
+type fakeMetrics struct {
+	canary, stable analyzer.Sample
+	err            error
+	windows        []time.Duration
+}
+
+func (f *fakeMetrics) Samples(_ context.Context, w prom.Window) (analyzer.Sample, analyzer.Sample, error) {
+	f.windows = append(f.windows, w.Length)
+	return f.canary, f.stable, f.err
+}
+
 func newRunner(db *pgxpool.Pool, r Rollouts) *Runner {
+	return newRunnerWithMetrics(db, r, &fakeMetrics{})
+}
+
+func newRunnerWithMetrics(db *pgxpool.Pool, r Rollouts, m Metrics) *Runner {
 	return &Runner{
-		DB: db, Rollouts: r, Replica: "test-replica",
+		DB: db, Rollouts: r, Metrics: m, Replica: "test-replica",
 		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Config: Config{CheckInterval: time.Minute, CanaryWait: time.Minute},
 	}

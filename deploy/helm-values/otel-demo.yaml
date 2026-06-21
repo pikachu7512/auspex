@@ -23,6 +23,10 @@ components:
       # Headless-browser traffic runs Chromium in the pod: heavy, not needed.
       - name: LOCUST_BROWSER_TRAFFIC_ENABLED
         value: "false"
+      # 5 users (the default) gives product-catalog ~1.4 req/s, 50 users ~10: too little
+      # for canary statistics at 5%.
+      - name: LOCUST_USERS
+        value: "100"
     resources:
       limits:
         memory: 512Mi

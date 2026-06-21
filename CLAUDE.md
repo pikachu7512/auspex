@@ -57,7 +57,9 @@ Done:
   hook (SERVICE=, PR=).
 - Installed via Homebrew: go 1.27, kind, kubectl, helm, kubectl-argo-rollouts, gh,
   k9s, libpq (psql not on PATH yet). VS Code Go extension + gopls installed.
-- git initialised on `main`; nothing committed yet. No git user.name set.
+- git on `main`; repo-local identity Vaibhav Jaiswal <pikachu.vaibhav@gmail.com>.
+  First commit 2a70e7d (weeks 1–3), backdated by the user's request; no Claude
+  attribution lines in commits (user's instruction). No remote yet.
 - OrbStack 2.2.5 installed (Docker 29.8.2), VM memory capped at 9 GB
   (`orbctl config set memory_mib 9216`). `docker` is at /usr/local/bin.
 - kind cluster `auspex` created (Kubernetes v1.37.0), context `kind-auspex`.
@@ -102,16 +104,47 @@ Done:
   - End-to-end on the real cluster: webhook answered in 19 ms, replays ignored, bad
     signature 401, watch followed product-catalog canary fb467cbb6 to healthy.
 
+- **Week 4 (2026-12-12): canary analysis built; live test paused a bad canary, too slowly.**
+  - `internal/analyzer`: two-proportion z / Fisher exact (errors), Mann–Whitney U from
+    histogram buckets + p95 tail test (latency), Prometheus-style p95, `Compare` with the
+    doc's thresholds (alpha 0.01, ≥200 canary req, 2× & +0.5 pt errors, 1.3× & +50 ms p95,
+    hard failure: canary restarts or >20 % errors after 20 req).
+  - `internal/prom`: canary/stable samples by `k8s_replicaset_name` over a window.
+  - `internal/argo`: `Pause` (spec.paused=true), `PodRestarts` (label rollouts-pod-template-hash).
+  - Watching step: window = since canary start, clamped 2–10 min; each check saved in
+    `checks`; 3 judged "worse" in a row (insufficient checks ignored) → pause; hard failure
+    → pause now; 3 checks without metrics → pause. Pause before saving state (idempotent).
+  - Live test (canary with `limits.cpu: 10m`): judged from check 8 (~10.8 min, when the
+    canary passed 200 requests); paused after check 10 at the **50 %** step (~15 min).
+    Mann–Whitney missed the tail regression on checks 8–9 → tail test added (not yet
+    re-run live). The Mac idle-slept mid-test (4.7 min gap): run long tests under `caffeinate`.
+  - Undo an Auspex pause by hand: `kubectl -n otel-demo patch rollout <name> --type merge
+    -p '{"spec":{"paused":false}}'` (the plugin has no `resume`).
+
+- Re-run (100 users, 10 min at 5 %, tail test): tail test flagged the canary at 3 min
+  (222 requests, p≈0), but the 50 ms p95 floor kept it "ok" (only 34–50 ms slower);
+  paused at 25 % after ~14 min. Floor lowered to 25 ms (user's choice).
+
+- Healthy canary v6 (25 ms floor): 9 judged checks all "ok", no pause, healthy after
+  promotion → no false alarm. Replaying the earlier bad-canary checks with the 25 ms floor
+  gives "worse" at 3, 4, 5 min → pause ~5.5 min in, still at 5 % (not re-run live).
+- **Week 4 done (2026-12-12).**
+- Observation: at 5 % the single canary pod is far less loaded than the 2 stable pods
+  (5 % vs ~47 % each), so the canary looks *faster* (p95 6 ms vs 25–30 ms). This hides
+  load-dependent latency regressions until 25 %+. Consider `setCanaryScale` / more stable
+  replicas, or judging per-request load, when tuning with the week-9 scenarios.
+
 Next:
-1. Week 4: canary analysis — in the Watching step, query Prometheus for canary vs stable
-   (by `k8s_replicaset_name`), two-proportion/Fisher + Mann–Whitney U, alpha 0.01,
-   ≥200 requests, 3 worse in a row → pause (plus hard failures: canary restarts, >20% errors).
-   Raise load-generator traffic first.
+1. Week 5: replicas and leases (3 replicas in Docker, lease claim/renew/expire, takeover,
+   kill-a-replica demo).
 
 Known concerns:
-- Traffic is low (5 Locust users): product-catalog ≈ 1.4 req/s, so a 5% canary gets
-  ~20 requests in 5 min, far below the design's ≥200. Raise `LOCUST_USERS` (and check
-  memory) before week 4.
+- Traffic: raised to 100 Locust users (product-catalog ≈ 22.5 req/s, cluster ≈ 5.2 GB). Earlier: 50 users (live via `kubectl set env`, and in the values
+  file). product-catalog ≈ 10.4 req/s → a 5% canary gets ~0.5 req/s, so ≥200 canary
+  requests takes ~6.5 min. Cluster ≈ 4.7 GB, kind node ≈ 0.7 CPU. For week 4, decide:
+  count canary requests cumulatively since the step began, and/or 100 users.
+- Span metrics reach Prometheus only about once a minute (6–10 samples per 10 min), so
+  `rate(...[1m])` is often empty: use windows ≥ 2m in queries and in the analyzer.
 - Helm upgrades of the demo will set the product-catalog Deployment back to 1 replica;
   Argo scales it to 0 again only after the next successful rollout. Harmless (the
   route ignores those pods) but untidy.

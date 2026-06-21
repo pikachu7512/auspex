@@ -87,8 +87,11 @@ spec:
             grpcRoute: product-catalog
             namespace: otel-demo
       steps:
+        # 10 min at 5%: at ~1 req/s the canary needs ~3.5 min to reach the 200
+        # requests Auspex judges on, then 3 checks; a bad canary is paused
+        # before it ever gets 25%.
         - setWeight: 5
-        - pause: { duration: 5m }
+        - pause: { duration: 10m }
         - setWeight: 25
         - pause: { duration: 5m }
         - setWeight: 50

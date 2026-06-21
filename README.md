@@ -12,7 +12,7 @@ rollouts, names the PR responsible, and waits for a human to decide.
 - **Survives itself**: three replicas share work through Postgres leases and fencing
   tokens, so a crashed or frozen replica never causes a duplicate pause, alert or rollback.
 
-Status: **week 3 done — single-replica service (webhooks, queue, state machine).** See [docs/design.pdf](docs/design.pdf)
+Status: **week 4 done — canary analysis and auto-pause.** See [docs/design.pdf](docs/design.pdf)
 and [docs/decisions.md](docs/decisions.md).
 
 ## Layout

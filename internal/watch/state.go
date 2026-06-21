@@ -28,7 +28,7 @@ var transitions = map[State][]State{
 	Received:         {GatheringContext},
 	GatheringContext: {Watching, Healthy, Superseded},
 	// RolledBack from Watching: someone aborted the rollout outside Auspex.
-	Watching:         {Healthy, Paused, RolledBack, Superseded},
+	Watching: {Healthy, Paused, RolledBack, Superseded},
 	// AwaitingApproval straight from Paused: the AI is down or too slow, so
 	// the statistical verdict is posted without an explanation.
 	Paused:           {Investigating, AwaitingApproval},

@@ -16,6 +16,7 @@ import (
 
 	"auspex/internal/argo"
 	"auspex/internal/ingest"
+	"auspex/internal/prom"
 	"auspex/internal/store"
 	"auspex/internal/watch"
 )
@@ -74,6 +75,7 @@ func run(log *slog.Logger, addr, replica string) error {
 	runner := &watch.Runner{
 		DB:       db,
 		Rollouts: rollouts,
+		Metrics:  prom.New(envOr("PROMETHEUS_URL", "http://localhost:9090")),
 		Replica:  replica,
 		Log:      log,
 		Config:   watch.Config{CheckInterval: checkInterval},
