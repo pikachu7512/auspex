@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"auspex/internal/analyzer"
+	"auspex/internal/audit"
 	"auspex/internal/prom"
 	"auspex/internal/queue"
 )
@@ -51,6 +52,10 @@ type Config struct {
 	// windows under 2 minutes are often empty.
 	WindowMin, WindowMax time.Duration
 
+	// LeaseTTL: how long a claim lasts without renewal (design: 15 s). The
+	// heartbeat in package lease renews it while this replica is alive.
+	LeaseTTL time.Duration
+
 	PauseStreak            int // consecutive "worse" checks before pausing (design: 3)
 	MetricsFailuresToPause int // consecutive checks without metrics before pausing anyway
 	Analysis               analyzer.Config
@@ -68,6 +73,7 @@ func (c *Config) defaults() {
 	set(&c.MaxRetryBackoff, time.Minute)
 	set(&c.WindowMin, 2*time.Minute)
 	set(&c.WindowMax, 10*time.Minute)
+	set(&c.LeaseTTL, 15*time.Second)
 	if c.PauseStreak == 0 {
 		c.PauseStreak = 3
 	}
@@ -108,42 +114,72 @@ func (r *Runner) Run(ctx context.Context) {
 
 // RunOnce runs one step of one due watch. did is false when nothing was due.
 //
-// The row stays locked (FOR UPDATE) for the whole step, so no other worker
-// can run the same watch at the same time. Week 5 adds leases on top.
+// Three phases, so no database transaction stays open while Argo or
+// Prometheus is being called (a frozen replica must not hold row locks):
+//  1. claim the watch and its lease (short transaction, fencing token T);
+//  2. do the step's work;
+//  3. save the result, only if this replica still owns the watch with token T.
+//
+// If another replica took the watch over in between, phase 3 is rejected
+// (ErrFenced), recorded in the audit log, and the result is dropped.
 func (r *Runner) RunOnce(ctx context.Context) (did bool, err error) {
 	r.Config.defaults()
+	c, ok, err := queue.Next(ctx, r.DB, r.Replica, r.Config.LeaseTTL)
+	if err != nil || !ok {
+		return false, err
+	}
+	if c.Takeover(r.Replica) {
+		r.Log.Info("took over watch", "watch", c.WatchID, "from", c.PrevOwner, "fencing_token", c.Token)
+	}
+	w, err := Get(ctx, r.DB, c.WatchID)
+	if err != nil {
+		return true, fmt.Errorf("load watch %d: %w", c.WatchID, err)
+	}
+	w.FencingToken = c.Token // the token we claimed with, even if it has moved on since
+
+	o := r.step(ctx, w)
+
 	err = pgx.BeginFunc(ctx, r.DB, func(tx pgx.Tx) error {
-		id, ok, err := queue.ClaimNext(ctx, tx)
-		if err != nil || !ok {
-			return err
-		}
-		did = true
-		w, err := Get(ctx, tx, id)
-		if err != nil {
-			return fmt.Errorf("load watch %d: %w", id, err)
-		}
-		o := r.step(ctx, tx, w)
-		if o.err != nil {
-			r.Log.Warn("watch step will be retried", "watch", w.ID, "state", w.State,
-				"attempt", w.Attempts+1, "err", o.err)
-		} else if o.next != w.State {
-			r.Log.Info("watch state changed", "watch", w.ID, "service", w.Service,
-				"from", w.State, "to", o.next, "reason", o.reason)
-		}
 		return apply(ctx, tx, w, o, r.Replica)
 	})
-	return did, err
+	if errors.Is(err, ErrFenced) {
+		r.Log.Warn("step result rejected: watch was taken over", "watch", w.ID,
+			"state", w.State, "would_be", o.next, "fencing_token", w.FencingToken)
+		return true, r.recordFenced(ctx, w, o)
+	}
+	if err != nil {
+		return true, err
+	}
+	if o.err != nil {
+		r.Log.Warn("watch step will be retried", "watch", w.ID, "state", w.State,
+			"attempt", w.Attempts+1, "err", o.err)
+	} else if o.next != w.State {
+		r.Log.Info("watch state changed", "watch", w.ID, "service", w.Service,
+			"from", w.State, "to", o.next, "reason", o.reason, "fencing_token", w.FencingToken)
+	}
+	return true, nil
+}
+
+// recordFenced writes a rejected step to the audit log: proof that zombie
+// protection worked.
+func (r *Runner) recordFenced(ctx context.Context, w Watch, o outcome) error {
+	return pgx.BeginFunc(ctx, r.DB, func(tx pgx.Tx) error {
+		return audit.Record(ctx, tx, audit.Entry{
+			WatchID: w.ID, Event: "fenced_write_rejected", Actor: r.Replica, FencingToken: w.FencingToken,
+			Details: map[string]any{"state": w.State, "would_be": o.next, "reason": o.reason},
+		})
+	})
 }
 
 // step does the work for w's current state and says what happens next.
-func (r *Runner) step(ctx context.Context, tx pgx.Tx, w Watch) outcome {
+func (r *Runner) step(ctx context.Context, w Watch) outcome {
 	switch w.State {
 	case Received:
 		return outcome{next: GatheringContext, reason: "deploy webhook received"}
 	case GatheringContext:
 		return r.gatherContext(ctx, w)
 	case Watching:
-		return r.watch(ctx, tx, w)
+		return r.watch(ctx, w)
 	default:
 		// Paused, Investigating, AwaitingApproval: their work (AI agent,
 		// Slack) arrives in weeks 7–8. Check back occasionally.
@@ -175,7 +211,7 @@ func (r *Runner) gatherContext(ctx context.Context, w Watch) outcome {
 
 // watch follows the canary until it is promoted, aborted or replaced, and
 // compares it with stable on every check.
-func (r *Runner) watch(ctx context.Context, tx pgx.Tx, w Watch) outcome {
+func (r *Runner) watch(ctx context.Context, w Watch) outcome {
 	if w.CanaryHash == nil || w.StableHash == nil {
 		return r.retry(w, errors.New("watching without canary and stable hashes"))
 	}
@@ -216,28 +252,32 @@ func (r *Runner) watch(ctx context.Context, tx pgx.Tx, w Watch) outcome {
 	}
 
 	res := analyzer.Compare(r.Config.Analysis, analyzer.Input{Canary: c, Stable: s, CanaryRestarts: restarts})
-	if err := saveCheck(ctx, tx, w.ID, window, restarts, c, s, res); err != nil {
-		return r.retryCheck(w, err)
-	}
+	chk := &check{window: window, restarts: restarts, canary: c, stable: s, res: res}
 	r.Log.Info("canary check", "watch", w.ID, "service", w.Service, "verdict", res.Verdict,
 		"window", window.String(), "canary_requests", c.Requests, "canary_errors", c.Errors,
 		"stable_requests", s.Requests, "stable_errors", s.Errors,
 		"canary_p95_ms", round1(res.CanaryP95), "stable_p95_ms", round1(res.StableP95), "reasons", res.Reasons)
 
 	details := map[string]any{"reasons": res.Reasons, "error_p": res.ErrorP, "latency_p": res.LatencyP, "tail_p": res.TailP}
+	var o outcome
 	switch res.Verdict {
 	case analyzer.HardFailure:
-		return r.pause(ctx, w, "hard failure: "+res.Reasons[0], details)
+		o = r.pause(ctx, w, "hard failure: "+res.Reasons[0], details)
 	case analyzer.Worse:
-		streak, err := worseStreak(ctx, tx, w.ID, r.Config.PauseStreak)
+		prior, err := worseStreak(ctx, r.DB, w.ID, r.Config.PauseStreak-1)
 		if err != nil {
 			return r.retryCheck(w, err)
 		}
-		if streak >= r.Config.PauseStreak {
-			return r.pause(ctx, w, fmt.Sprintf("canary worse than stable in %d checks in a row", streak), details)
+		if streak := prior + 1; streak >= r.Config.PauseStreak {
+			o = r.pause(ctx, w, fmt.Sprintf("canary worse than stable in %d checks in a row", streak), details)
+		} else {
+			o = outcome{next: w.State, after: r.Config.CheckInterval}
 		}
+	default:
+		o = outcome{next: w.State, after: r.Config.CheckInterval}
 	}
-	return outcome{next: w.State, after: r.Config.CheckInterval}
+	o.check = chk // saved with the outcome, so a fenced step leaves no check behind
+	return o
 }
 
 // pause pauses the rollout in Argo and moves the watch to Paused. If Argo
@@ -262,19 +302,29 @@ func (r *Runner) retryCheck(w Watch, err error) outcome {
 	return outcome{next: w.State, after: r.Config.CheckInterval, err: err}
 }
 
-func saveCheck(ctx context.Context, tx pgx.Tx, watchID int64, window time.Duration, restarts int,
-	c, s analyzer.Sample, res analyzer.Result) error {
+// check is one canary comparison, saved in the checks table.
+type check struct {
+	window         time.Duration
+	restarts       int
+	canary, stable analyzer.Sample
+	res            analyzer.Result
+}
+
+// saveCheck stores one check, with the replica and fencing token that made it.
+func saveCheck(ctx context.Context, tx pgx.Tx, watchID int64, c check, replica string, token int64) error {
+	res := c.res
 	pValues, _ := json.Marshal(map[string]float64{"errors": res.ErrorP, "latency": res.LatencyP, "tail": res.TailP})
 	details, _ := json.Marshal(map[string]any{
-		"verdict": res.Verdict, "reasons": res.Reasons, "window_s": int(window.Seconds()),
-		"canary_restarts":   restarts,
+		"verdict": res.Verdict, "reasons": res.Reasons, "window_s": int(c.window.Seconds()),
+		"canary_restarts":   c.restarts,
 		"canary_error_rate": res.CanaryErrRate, "stable_error_rate": res.StableErrRate,
+		"replica": replica, "fencing_token": token,
 	})
 	_, err := tx.Exec(ctx, `
 		INSERT INTO checks (watch_id, stable_requests, stable_errors, canary_requests, canary_errors,
 		                    stable_p95_ms, canary_p95_ms, p_values, worse, details)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		watchID, s.Requests, s.Errors, c.Requests, c.Errors,
+		watchID, c.stable.Requests, c.stable.Errors, c.canary.Requests, c.canary.Errors,
 		nullable(res.StableP95), nullable(res.CanaryP95), pValues,
 		res.Verdict == analyzer.Worse || res.Verdict == analyzer.HardFailure, details)
 	if err != nil {
@@ -283,10 +333,14 @@ func saveCheck(ctx context.Context, tx pgx.Tx, watchID int64, window time.Durati
 	return nil
 }
 
-// worseStreak counts how many of the latest judged checks (insufficient-data
-// checks don't count either way) were "worse", stopping at the first that wasn't.
-func worseStreak(ctx context.Context, tx pgx.Tx, watchID int64, limit int) (int, error) {
-	rows, err := tx.Query(ctx, `
+// worseStreak counts how many of the latest saved judged checks
+// (insufficient-data checks don't count either way) were "worse", stopping
+// at the first that wasn't.
+func worseStreak(ctx context.Context, db *pgxpool.Pool, watchID int64, limit int) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	rows, err := db.Query(ctx, `
 		SELECT details->>'verdict' FROM checks
 		WHERE watch_id = $1 AND details->>'verdict' <> 'insufficient'
 		ORDER BY id DESC LIMIT $2`, watchID, limit)

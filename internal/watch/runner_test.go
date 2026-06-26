@@ -26,6 +26,7 @@ type fakeRollouts struct {
 	restarts int
 	pauseErr error
 	pauses   int
+	onGet    func() // runs during Get, e.g. to simulate a freeze and takeover mid-step
 }
 
 func (f *fakeRollouts) set(st RolloutStatus, err error) {
@@ -36,8 +37,14 @@ func (f *fakeRollouts) set(st RolloutStatus, err error) {
 
 func (f *fakeRollouts) Get(context.Context, string, string) (RolloutStatus, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.st, f.err
+	hook := f.onGet
+	f.onGet = nil
+	st, err := f.st, f.err
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return st, err
 }
 
 func (f *fakeRollouts) Pause(context.Context, string, string) error {
@@ -157,7 +164,7 @@ func TestHappyPathToHealthy(t *testing.T) {
 		t.Fatalf("after promotion: %s", w.State)
 	}
 
-	want := []string{"watch_created", "state_changed:gathering_context", "state_changed:watching", "state_changed:healthy"}
+	want := []string{"watch_created", "lease_claimed", "state_changed:gathering_context", "state_changed:watching", "state_changed:healthy"}
 	if got := auditEvents(t, db, id); !slices.Equal(got, want) {
 		t.Fatalf("audit = %v, want %v", got, want)
 	}

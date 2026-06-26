@@ -16,6 +16,7 @@ import (
 
 	"auspex/internal/argo"
 	"auspex/internal/ingest"
+	"auspex/internal/lease"
 	"auspex/internal/prom"
 	"auspex/internal/store"
 	"auspex/internal/watch"
@@ -78,7 +79,10 @@ func run(log *slog.Logger, addr, replica string) error {
 		Metrics:  prom.New(envOr("PROMETHEUS_URL", "http://localhost:9090")),
 		Replica:  replica,
 		Log:      log,
-		Config:   watch.Config{CheckInterval: checkInterval},
+		Config:   watch.Config{CheckInterval: checkInterval, LeaseTTL: lease.DefaultTTL},
+	}
+	heartbeat := &lease.Heartbeat{
+		DB: db, Replica: replica, TTL: lease.DefaultTTL, Interval: lease.DefaultRenew, Log: log,
 	}
 
 	srv := &http.Server{
@@ -89,6 +93,7 @@ func run(log *slog.Logger, addr, replica string) error {
 
 	var wg sync.WaitGroup
 	wg.Go(func() { runner.Run(ctx) })
+	wg.Go(func() { heartbeat.Run(ctx) })
 	go func() {
 		log.Info("listening", "addr", addr, "version", version)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -103,6 +108,12 @@ func run(log *slog.Logger, addr, replica string) error {
 	defer cancel()
 	err = srv.Shutdown(shutdownCtx)
 	wg.Wait()
+	// Hand our watches back now instead of making the others wait 15 s.
+	if n, rerr := lease.Release(shutdownCtx, db, replica); rerr != nil {
+		log.Warn("releasing leases failed; they will expire", "err", rerr)
+	} else {
+		log.Info("released leases", "count", n)
+	}
 	return err
 }
 

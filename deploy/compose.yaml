@@ -24,5 +24,49 @@ services:
         limits:
           memory: 256m
 
+  # Three Auspex replicas (week 5). They share all state in Postgres and reach
+  # the kind cluster over Docker's "kind" network, so `docker kill auspex-auspex-2-1`
+  # is a real replica crash. Only started with `make replicas-up` (profile).
+  auspex-1: &replica
+    profiles: [replicas]
+    build:
+      context: ..
+    image: auspex:dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: ../.env
+    environment: &replica-env
+      AUSPEX_REPLICA: auspex-1
+      DATABASE_URL: postgres://auspex:auspex@postgres:5432/auspex?sslmode=disable
+      KUBECONFIG: /kube/config
+      AUSPEX_KUBE_CONTEXT: kind-auspex
+      PROMETHEUS_URL: http://auspex-control-plane:30090
+    volumes:
+      - ./kind/kubeconfig.internal:/kube/config:ro
+    networks: [default, kind]
+    ports: ["8081:8081"]
+    restart: "no"
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+  auspex-2:
+    <<: *replica
+    environment:
+      <<: *replica-env
+      AUSPEX_REPLICA: auspex-2
+    ports: ["8082:8081"]
+  auspex-3:
+    <<: *replica
+    environment:
+      <<: *replica-env
+      AUSPEX_REPLICA: auspex-3
+    ports: ["8083:8081"]
+
+networks:
+  kind:
+    external: true
+
 volumes:
   pgdata:

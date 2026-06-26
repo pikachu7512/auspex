@@ -12,7 +12,7 @@ rollouts, names the PR responsible, and waits for a human to decide.
 - **Survives itself**: three replicas share work through Postgres leases and fencing
   tokens, so a crashed or frozen replica never causes a duplicate pause, alert or rollback.
 
-Status: **week 4 done — canary analysis and auto-pause.** See [docs/design.pdf](docs/design.pdf)
+Status: **week 5 done — three replicas with leases, takeover and fencing.** See [docs/design.pdf](docs/design.pdf)
 and [docs/decisions.md](docs/decisions.md).
 
 ## Layout
@@ -40,4 +40,11 @@ chaos/               chaos tests for replica failures
 make tools-check     # verify required CLIs are installed
 make cluster-up      # create the local kind cluster
 make cluster-down    # delete it
+make up              # cluster + OTel Demo + Linkerd + Argo Rollouts
+make db-up           # Postgres (Docker Compose)
+make test            # unit + integration tests
+make replicas-up     # build and start auspex-1/2/3 (ports 8081-8083)
+make hook PR=42      # send a signed test deploy webhook
+make chaos-kill      # crash the replica that owns the newest watch; watch the takeover
+make chaos-pause     # freeze it instead (zombie); its late writes are fenced
 ```

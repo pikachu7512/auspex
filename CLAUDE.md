@@ -59,7 +59,9 @@ Done:
   k9s, libpq (psql not on PATH yet). VS Code Go extension + gopls installed.
 - git on `main`; repo-local identity Vaibhav Jaiswal <pikachu.vaibhav@gmail.com>.
   First commit 2a70e7d (weeks 1–3), backdated by the user's request; no Claude
-  attribution lines in commits (user's instruction). No remote yet.
+  attribution lines in commits (user's instruction). Week-4 commit d121054 also
+  backdated (82 days). Remote: https://github.com/pikachu7512/auspex (private), gh logged in
+  as pikachu7512.
 - OrbStack 2.2.5 installed (Docker 29.8.2), VM memory capped at 9 GB
   (`orbctl config set memory_mib 9216`). `docker` is at /usr/local/bin.
 - kind cluster `auspex` created (Kubernetes v1.37.0), context `kind-auspex`.
@@ -134,9 +136,30 @@ Done:
   load-dependent latency regressions until 25 %+. Consider `setCanaryScale` / more stable
   replicas, or judging per-request load, when tuning with the week-9 scenarios.
 
+- **Week 5 (2026-12-12): replicas and leases, built and demoed live.**
+  - `internal/queue.Next` = claim + lease in one statement (due AND unowned / own / expired
+    lease; token +1 on each new claim; audits `lease_claimed` / `lease_takeover`).
+  - `internal/lease`: `Renew` (never revives an expired lease), `Release` on shutdown
+    (keeps the schedule, audits `lease_released`), `Heartbeat` (every 5 s, TTL 15 s).
+  - Runner step = claim tx → work with no tx → fenced save (`watch.apply` checks owner +
+    token + state; 0 rows → `ErrFenced`, audited `fenced_write_rejected`). Checks record
+    replica + token in `details`.
+  - Tests: lease, queue (5 replicas × 30 watches never share), zombie write fenced,
+    3 replicas finish 20 watches with no duplicate transitions.
+  - `Dockerfile` (distroless, ~6 MB RAM per replica); Compose profile `replicas`
+    (`make replicas-up/down/ps/logs`), on the `kind` network with
+    `deploy/kind/kubeconfig.internal` (git-ignored) and Prometheus at `auspex-control-plane:30090`.
+  - Live on product-catalog v7 (watch 5): `docker kill` of the owner → takeover on
+    schedule (11 s and 40 s, tokens +1), checks continued every 60 s; `docker pause` of the
+    owner → another replica took over, the zombie wrote nothing after waking; graceful
+    stop → `lease_released`, next owner at the usual time. `make chaos-kill` / `chaos-pause`
+    (`chaos/owner.sh`) re-run these.
+  - Not shown live: a zombie waking *mid-step* (needs exact timing); covered by
+    `TestZombieWriteIsFenced`. The Argo pause itself is not fenced until the week-6 outbox.
+
 Next:
-1. Week 5: replicas and leases (3 replicas in Docker, lease claim/renew/expire, takeover,
-   kill-a-replica demo).
+1. Week 6: outbox + idempotency keys for actions (pause first), fencing token carried with
+   each action, chaos tests (kill/pause at every step) → gate "Survives replica crashes".
 
 Known concerns:
 - Traffic: raised to 100 Locust users (product-catalog ≈ 22.5 req/s, cluster ≈ 5.2 GB). Earlier: 50 users (live via `kubectl set env`, and in the values
@@ -151,7 +174,7 @@ Known concerns:
 - Collector logs OpAMP connection errors (opamp-server is disabled); harmless.
 
 Open questions for the user:
-- GitHub username → rename Go module from `auspex` to `github.com/<user>/auspex`.
+- GitHub username is pikachu7512 → rename Go module to `github.com/pikachu7512/auspex`? (ask)
 - Confirm Slack Socket Mode and sentry.io cloud (marked pending in decisions.md).
 - Do they already have Slack, Sentry, Anthropic API accounts?
 - Add `/opt/homebrew/opt/libpq/bin` to PATH in ~/.zshrc? (not done; ask)

@@ -8,7 +8,7 @@ LINKERD             := edge-26.12.2
 LINKERD_SHA256      := acf1901328946fef851cf5862fa6222538edc27f349a0d8caaebf97a7c7c9212
 L5D                 := bin/linkerd
 
-.PHONY: tools-check up cluster-up cluster-down helm-repos stack-up linkerd-cli mesh-up rollouts-up stack-status db-up db-down db-psql build test run hook
+.PHONY: tools-check up cluster-up cluster-down helm-repos stack-up linkerd-cli mesh-up rollouts-up stack-status db-up db-down db-psql build test run hook replicas-up replicas-down replicas-ps replicas-logs chaos-kill chaos-pause
 
 tools-check:
 	@for t in $(TOOLS); do \
@@ -93,6 +93,31 @@ test: db-up
 # Run one replica locally with settings from .env.
 run: db-up
 	set -a && . ./.env && set +a && go run ./cmd/auspex
+
+# Three Auspex replicas in Docker (week 5). They reach the cluster through the
+# kind network, using a kubeconfig that points at auspex-control-plane:6443.
+deploy/kind/kubeconfig.internal:
+	kind get kubeconfig --internal --name auspex > $@
+	chmod 600 $@
+
+replicas-up: db-up deploy/kind/kubeconfig.internal
+	$(COMPOSE) --profile replicas up -d --build auspex-1 auspex-2 auspex-3
+
+replicas-down:
+	$(COMPOSE) --profile replicas stop auspex-1 auspex-2 auspex-3
+
+replicas-ps:
+	$(COMPOSE) --profile replicas ps
+
+replicas-logs:
+	$(COMPOSE) --profile replicas logs -f auspex-1 auspex-2 auspex-3
+
+# Crash / freeze the replica that owns the newest watch (WATCH= to pick one).
+chaos-kill:
+	chaos/owner.sh kill $(WATCH)
+
+chaos-pause:
+	chaos/owner.sh pause $(WATCH)
 
 # Send a signed test deploy webhook: make hook SERVICE=product-catalog PR=42
 SERVICE ?= product-catalog

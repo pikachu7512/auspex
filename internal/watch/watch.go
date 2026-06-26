@@ -92,11 +92,21 @@ type outcome struct {
 	stableHash *string
 	canaryHash *string
 	details    map[string]any
+	check      *check // canary check to save with the outcome
 }
 
-// apply saves o for w inside tx: the new state, when it is next due, and an
-// audit entry for any state change. It refuses illegal transitions.
-func apply(ctx context.Context, tx pgx.Tx, w Watch, o outcome, actor string) error {
+// ErrFenced means the write carried a stale fencing token or lease: another
+// replica has taken the watch over since this step began, so its result is
+// thrown away.
+var ErrFenced = errors.New("fenced: watch owned by another replica or newer token")
+
+// apply saves o for w inside tx: the new state, when it is next due, the
+// step's canary check if any, and an audit entry for any state change.
+//
+// The write only succeeds if replica still owns the watch with the fencing
+// token it claimed it with (w.FencingToken). Otherwise it returns ErrFenced
+// and nothing is saved. On a terminal state the lease is released.
+func apply(ctx context.Context, tx pgx.Tx, w Watch, o outcome, replica string) error {
 	if o.next != w.State && !CanTransition(w.State, o.next) {
 		return fmt.Errorf("watch %d: illegal transition %s -> %s", w.ID, w.State, o.next)
 	}
@@ -115,14 +125,22 @@ func apply(ctx context.Context, tx pgx.Tx, w Watch, o outcome, actor string) err
 			attempts         = $4,
 			last_error       = $5,
 			stable_hash      = COALESCE($6, stable_hash),
-			canary_hash      = COALESCE($7, canary_hash)
-		WHERE id = $1 AND state = $8`,
-		w.ID, o.next, o.after.Seconds(), attempts, lastErr, o.stableHash, o.canaryHash, w.State)
+			canary_hash      = COALESCE($7, canary_hash),
+			owner_replica    = CASE WHEN $11 THEN NULL ELSE owner_replica END,
+			lease_expires_at = CASE WHEN $11 THEN NULL ELSE lease_expires_at END
+		WHERE id = $1 AND state = $8 AND owner_replica = $9 AND fencing_token = $10`,
+		w.ID, o.next, o.after.Seconds(), attempts, lastErr, o.stableHash, o.canaryHash,
+		w.State, replica, w.FencingToken, o.next.Terminal())
 	if err != nil {
 		return fmt.Errorf("save watch %d: %w", w.ID, err)
 	}
 	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("save watch %d: state changed underneath us", w.ID)
+		return ErrFenced
+	}
+	if o.check != nil {
+		if err := saveCheck(ctx, tx, w.ID, *o.check, replica, w.FencingToken); err != nil {
+			return err
+		}
 	}
 	if o.next == w.State {
 		return nil
@@ -132,7 +150,7 @@ func apply(ctx context.Context, tx pgx.Tx, w Watch, o outcome, actor string) err
 		details[k] = v
 	}
 	return audit.Record(ctx, tx, audit.Entry{
-		WatchID: w.ID, Event: "state_changed", Actor: actor,
+		WatchID: w.ID, Event: "state_changed", Actor: replica,
 		FencingToken: w.FencingToken, Details: details,
 	})
 }
