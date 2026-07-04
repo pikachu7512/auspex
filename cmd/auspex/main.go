@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"auspex/internal/argo"
+	"auspex/internal/executor"
 	"auspex/internal/ingest"
 	"auspex/internal/lease"
 	"auspex/internal/prom"
@@ -77,9 +78,21 @@ func run(log *slog.Logger, addr, replica string) error {
 		DB:       db,
 		Rollouts: rollouts,
 		Metrics:  prom.New(envOr("PROMETHEUS_URL", "http://localhost:9090")),
+		Exec:     &executor.Executor{DB: db, Argo: rollouts, Replica: replica, Log: log},
 		Replica:  replica,
 		Log:      log,
 		Config:   watch.Config{CheckInterval: checkInterval, LeaseTTL: lease.DefaultTTL},
+	}
+	if fp := os.Getenv("AUSPEX_FAILPOINT"); fp != "" {
+		// Chaos testing only: die at this point of a step, like a crash.
+		log.Warn("failpoint armed", "failpoint", fp)
+		runner.Failpoint = func(name string) bool {
+			if name == fp {
+				log.Error("failpoint reached: exiting", "failpoint", name)
+				os.Exit(3)
+			}
+			return false
+		}
 	}
 	heartbeat := &lease.Heartbeat{
 		DB: db, Replica: replica, TTL: lease.DefaultTTL, Interval: lease.DefaultRenew, Log: log,

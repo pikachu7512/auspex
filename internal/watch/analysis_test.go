@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -78,8 +79,9 @@ func TestThreeWorseChecksPause(t *testing.T) {
 	if got := verdicts(t, db, id); len(got) != 3 || got[2] != "worse" {
 		t.Fatalf("checks = %v", got)
 	}
-	if ev := auditEvents(t, db, id); ev[len(ev)-1] != "state_changed:paused" {
-		t.Fatalf("audit = %v", ev)
+	ev := auditEvents(t, db, id)
+	if want := []string{"state_changed:paused", "action_queued", "action_sent"}; !slices.Equal(ev[len(ev)-3:], want) {
+		t.Fatalf("audit ends %v, want %v", ev, want)
 	}
 }
 
@@ -142,19 +144,42 @@ func TestMissingMetricsPauseAfterThreeChecks(t *testing.T) {
 	}
 }
 
-func TestPauseFailureKeepsWatchingAndRetries(t *testing.T) {
+// Argo is down when Auspex decides to pause: the decision is saved (Paused,
+// with the pause in the outbox) and the pause is sent once Argo is back.
+func TestPauseWaitsInOutboxUntilArgoRecovers(t *testing.T) {
 	db := testdb.Open(t)
 	m := &fakeMetrics{canary: good, stable: stable}
 	r, argo, id := startWatching(t, db, m)
 	argo.restarts = 1
 	argo.pauseErr = errors.New("argo api down")
-	if w := stepNow(t, r, id); w.State != Watching || w.LastError == nil {
-		t.Fatalf("pause failed: state %s last_error %v", w.State, w.LastError)
+	w := stepNow(t, r, id)
+	if w.State != Paused || argo.pauses != 0 || w.LastError == nil {
+		t.Fatalf("pause failed: state %s pauses %d last_error %v", w.State, argo.pauses, w.LastError)
 	}
+	if got := outboxStatus(t, db, id); got != "pending" {
+		t.Fatalf("outbox %s, want pending", got)
+	}
+	var dueIn float64
+	db.QueryRow(context.Background(), `SELECT extract(epoch FROM next_run_at - now()) FROM watches WHERE id = $1`, id).Scan(&dueIn)
+	if dueIn > 6 {
+		t.Fatalf("retry due in %.0fs, want within ActionRetry (5s)", dueIn)
+	}
+	stepNow(t, r, id) // still down: stays pending
 	argo.pauseErr = nil
-	if w := stepNow(t, r, id); w.State != Paused || argo.pauses != 1 {
-		t.Fatalf("after Argo recovered: state %s pauses %d", w.State, argo.pauses)
+	stepNow(t, r, id)
+	if argo.pauses != 1 || outboxStatus(t, db, id) != "sent" {
+		t.Fatalf("after Argo recovered: pauses %d outbox %s", argo.pauses, outboxStatus(t, db, id))
 	}
+}
+
+func outboxStatus(t *testing.T, db *pgxpool.Pool, watchID int64) string {
+	t.Helper()
+	var s string
+	if err := db.QueryRow(context.Background(),
+		`SELECT COALESCE(string_agg(status, ',' ORDER BY id), '') FROM outbox WHERE watch_id = $1`, watchID).Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	return s
 }
 
 func TestHealthyCanaryKeepsWatchingAndWindowIsClamped(t *testing.T) {

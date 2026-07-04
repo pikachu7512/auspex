@@ -14,6 +14,7 @@ import (
 
 	"auspex/internal/analyzer"
 	"auspex/internal/audit"
+	"auspex/internal/executor"
 	"auspex/internal/prom"
 	"auspex/internal/queue"
 )
@@ -28,10 +29,10 @@ type RolloutStatus struct {
 	Weight      int    // canary traffic weight set by the current step
 }
 
-// Rollouts talks to Argo Rollouts and the canary's pods.
+// Rollouts reads Argo Rollouts and the canary's pods. Writes (pausing) go
+// through the outbox and the executor, never through here.
 type Rollouts interface {
 	Get(ctx context.Context, namespace, name string) (RolloutStatus, error)
-	Pause(ctx context.Context, namespace, name string) error
 	PodRestarts(ctx context.Context, namespace, podTemplateHash string) (int, error)
 }
 
@@ -56,6 +57,11 @@ type Config struct {
 	// heartbeat in package lease renews it while this replica is alive.
 	LeaseTTL time.Duration
 
+	// ActionRetry: when a step queued an action, or sending one failed, the
+	// watch is due again this soon, so a new owner (after a crash) or this
+	// one (after an Argo error) sends it without waiting for the next check.
+	ActionRetry time.Duration
+
 	PauseStreak            int // consecutive "worse" checks before pausing (design: 3)
 	MetricsFailuresToPause int // consecutive checks without metrics before pausing anyway
 	Analysis               analyzer.Config
@@ -74,6 +80,7 @@ func (c *Config) defaults() {
 	set(&c.WindowMin, 2*time.Minute)
 	set(&c.WindowMax, 10*time.Minute)
 	set(&c.LeaseTTL, 15*time.Second)
+	set(&c.ActionRetry, 5*time.Second)
 	if c.PauseStreak == 0 {
 		c.PauseStreak = 3
 	}
@@ -90,9 +97,15 @@ type Runner struct {
 	DB       *pgxpool.Pool
 	Rollouts Rollouts
 	Metrics  Metrics
+	Exec     *executor.Executor // sends the actions steps put in the outbox
 	Replica  string
 	Log      *slog.Logger
 	Config   Config
+
+	// Failpoint, if set, is called at named points of a step; returning true
+	// stops the step there, as if the process had died. Points: "after-save"
+	// (state and outbox committed, actions not yet sent). Chaos tests only.
+	Failpoint func(name string) (stop bool)
 }
 
 // Run works until ctx is cancelled.
@@ -114,14 +127,19 @@ func (r *Runner) Run(ctx context.Context) {
 
 // RunOnce runs one step of one due watch. did is false when nothing was due.
 //
-// Three phases, so no database transaction stays open while Argo or
-// Prometheus is being called (a frozen replica must not hold row locks):
+// Phases, so no database transaction stays open while Argo or Prometheus is
+// being called (a frozen replica must not hold row locks):
 //  1. claim the watch and its lease (short transaction, fencing token T);
-//  2. do the step's work;
-//  3. save the result, only if this replica still owns the watch with token T.
+//  2. send any actions a previous step left in the outbox (a crash between
+//     saving and sending, or a failed send);
+//  3. do the step's work;
+//  4. save the result and any new actions, only if this replica still owns
+//     the watch with token T;
+//  5. send the new actions.
 //
-// If another replica took the watch over in between, phase 3 is rejected
-// (ErrFenced), recorded in the audit log, and the result is dropped.
+// If another replica took the watch over in between, phase 4 is rejected
+// (ErrFenced), recorded in the audit log, and the result is dropped; phases
+// 2 and 5 are refused by the executor the same way.
 func (r *Runner) RunOnce(ctx context.Context) (did bool, err error) {
 	r.Config.defaults()
 	c, ok, err := queue.Next(ctx, r.DB, r.Replica, r.Config.LeaseTTL)
@@ -137,7 +155,14 @@ func (r *Runner) RunOnce(ctx context.Context) (did bool, err error) {
 	}
 	w.FencingToken = c.Token // the token we claimed with, even if it has moved on since
 
+	if !r.sendActions(ctx, w) {
+		return true, nil
+	}
+
 	o := r.step(ctx, w)
+	if len(o.actions) > 0 {
+		o.after = min(o.after, r.Config.ActionRetry)
+	}
 
 	err = pgx.BeginFunc(ctx, r.DB, func(tx pgx.Tx) error {
 		return apply(ctx, tx, w, o, r.Replica)
@@ -157,7 +182,37 @@ func (r *Runner) RunOnce(ctx context.Context) (did bool, err error) {
 		r.Log.Info("watch state changed", "watch", w.ID, "service", w.Service,
 			"from", w.State, "to", o.next, "reason", o.reason, "fencing_token", w.FencingToken)
 	}
+	if len(o.actions) > 0 {
+		if r.Failpoint != nil && r.Failpoint("after-save") {
+			return true, nil
+		}
+		r.sendActions(ctx, w)
+	}
 	return true, nil
+}
+
+// sendActions delivers w's pending outbox rows. It reports whether the step
+// may go on: not if this replica turned out not to own the watch, or if an
+// action could not be sent (the watch is then due again in ActionRetry).
+func (r *Runner) sendActions(ctx context.Context, w Watch) bool {
+	left, err := r.Exec.Deliver(ctx, w.ID, w.FencingToken)
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, executor.ErrFenced), executor.IsStopped(err):
+		return false
+	}
+	r.Log.Warn("action not sent; will retry", "watch", w.ID, "pending", left,
+		"retry_in", r.Config.ActionRetry.String(), "err", err)
+	_, uerr := r.DB.Exec(ctx, `
+		UPDATE watches SET next_run_at = now() + make_interval(secs => $4),
+		                   last_error = $5
+		WHERE id = $1 AND owner_replica = $2 AND fencing_token = $3`,
+		w.ID, r.Replica, w.FencingToken, r.Config.ActionRetry.Seconds(), err.Error())
+	if uerr != nil {
+		r.Log.Warn("reschedule after failed action", "watch", w.ID, "err", uerr)
+	}
+	return false
 }
 
 // recordFenced writes a rejected step to the audit log: proof that zombie
@@ -244,7 +299,7 @@ func (r *Runner) watch(ctx context.Context, w Watch) outcome {
 			// Restarts alone are enough; don't wait for metrics.
 			c, s = analyzer.Sample{}, analyzer.Sample{}
 		} else if w.Attempts+1 >= r.Config.MetricsFailuresToPause {
-			return r.pause(ctx, w, fmt.Sprintf("no metrics for %d checks; pausing rather than guessing", w.Attempts+1),
+			return r.pause(w, fmt.Sprintf("no metrics for %d checks; pausing rather than guessing", w.Attempts+1),
 				map[string]any{"error": err.Error()})
 		} else {
 			return r.retryCheck(w, fmt.Errorf("metrics: %w", err))
@@ -262,14 +317,14 @@ func (r *Runner) watch(ctx context.Context, w Watch) outcome {
 	var o outcome
 	switch res.Verdict {
 	case analyzer.HardFailure:
-		o = r.pause(ctx, w, "hard failure: "+res.Reasons[0], details)
+		o = r.pause(w, "hard failure: "+res.Reasons[0], details)
 	case analyzer.Worse:
 		prior, err := worseStreak(ctx, r.DB, w.ID, r.Config.PauseStreak-1)
 		if err != nil {
 			return r.retryCheck(w, err)
 		}
 		if streak := prior + 1; streak >= r.Config.PauseStreak {
-			o = r.pause(ctx, w, fmt.Sprintf("canary worse than stable in %d checks in a row", streak), details)
+			o = r.pause(w, fmt.Sprintf("canary worse than stable in %d checks in a row", streak), details)
 		} else {
 			o = outcome{next: w.State, after: r.Config.CheckInterval}
 		}
@@ -280,14 +335,15 @@ func (r *Runner) watch(ctx context.Context, w Watch) outcome {
 	return o
 }
 
-// pause pauses the rollout in Argo and moves the watch to Paused. If Argo
-// can't be reached the watch stays in Watching and the next check tries again
-// (pausing twice is harmless).
-func (r *Runner) pause(ctx context.Context, w Watch, reason string, details map[string]any) outcome {
-	if err := r.Rollouts.Pause(ctx, w.Namespace, w.Rollout); err != nil {
-		return r.retryCheck(w, fmt.Errorf("pause rollout (%s): %w", reason, err))
-	}
-	return outcome{next: Paused, reason: reason, details: details}
+// pause moves the watch to Paused and queues the pause for Argo in the
+// outbox, in the same transaction. The executor sends it right after the
+// save; if this replica dies first, the next owner sends it.
+func (r *Runner) pause(w Watch, reason string, details map[string]any) outcome {
+	return outcome{next: Paused, reason: reason, details: details, after: time.Hour,
+		actions: []executor.Action{{
+			Kind:    executor.PauseRollout,
+			Payload: executor.PausePayload{Namespace: w.Namespace, Rollout: w.Rollout, Reason: reason},
+		}}}
 }
 
 // retry keeps w where it is and backs off exponentially: 1 s, 2 s, 4 s … up to MaxRetryBackoff.

@@ -42,6 +42,7 @@ services:
       KUBECONFIG: /kube/config
       AUSPEX_KUBE_CONTEXT: kind-auspex
       PROMETHEUS_URL: http://auspex-control-plane:30090
+      AUSPEX_FAILPOINT: ${AUSPEX_FAILPOINT:-} # chaos only, e.g. after-save
     volumes:
       - ./kind/kubeconfig.internal:/kube/config:ro
     networks: [default, kind]

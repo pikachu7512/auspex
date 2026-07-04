@@ -157,9 +157,31 @@ Done:
   - Not shown live: a zombie waking *mid-step* (needs exact timing); covered by
     `TestZombieWriteIsFenced`. The Argo pause itself is not fenced until the week-6 outbox.
 
+- **Week 6 (2026-12-12): outbox, idempotency, chaos tests; gate "survives replica crashes" passed.**
+  - `internal/executor`: `Enqueue` (in the state-change tx, idempotency key, token),
+    `Executor.Deliver` (Postgres owner/token/lease check → send with a `Fence` → mark sent,
+    audits `action_queued` / `action_sent` / `action_fenced`), `CheckFence` (target rule).
+  - `internal/argo/fence.go`: `PauseRollout` = read Rollout, `CheckFence` on annotation
+    `auspex.dev/fence`, update spec.paused + annotation with resourceVersion (retry on conflict).
+  - Runner: step returns `actions`; `apply` enqueues them (key `watch-<id>/<kind>/<n>`);
+    pending actions are sent before each step and right after the save; failed send →
+    due again in 5 s. Argo down → watch is Paused, pause pending until Argo is back.
+  - Chaos tests (`internal/watch/chaos_test.go`, 20 runs each): crash after state write,
+    crash after send before marking sent, zombie refused by target, zombie refused by
+    Postgres, zombie decision fenced, zombie stale verdict dropped, 4 racing replicas.
+    Each protection was disabled once to confirm a test fails without it.
+  - Live (watch 6): crash-looping canary (memory limit 6Mi) with `AUSPEX_FAILPOINT=after-save`:
+    auspex-3 saved Paused + outbox and exited; auspex-2 took over 15 s later (token 2) and
+    paused Argo once; Rollout annotated `{"watch":6,"token":2,...}`. Detection took 1 s
+    (restarts). Rollout restored to stable afterwards (watch 6 stays `paused`, like watch 3:
+    nothing handles Paused until week 7).
+  - Gotcha: `kubectl --context X argo rollouts ...` fails ("flags cannot be placed before
+    plugin name"); put `--context` after `argo rollouts`.
+
 Next:
-1. Week 6: outbox + idempotency keys for actions (pause first), fencing token carried with
-   each action, chaos tests (kill/pause at every step) → gate "Survives replica crashes".
+1. Week 7: AI agent (8 read-only tools, verdict, blame) for Paused → Investigating.
+2. Not yet built from the doc's week-6 list: Auspex's own metrics (/metrics: takeovers,
+   fenced actions, outbox lag); "Postgres down" chaos run.
 
 Known concerns:
 - Traffic: raised to 100 Locust users (product-catalog ≈ 22.5 req/s, cluster ≈ 5.2 GB). Earlier: 50 users (live via `kubectl set env`, and in the values

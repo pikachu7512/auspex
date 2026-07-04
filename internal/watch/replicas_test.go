@@ -19,7 +19,7 @@ func TestZombieWriteIsFenced(t *testing.T) {
 	argo := &fakeRollouts{}
 	argo.set(RolloutStatus{Phase: "Paused", StableHash: "v1", CurrentHash: "v2"}, nil)
 	a := newRunner(db, argo)
-	a.Replica = "replica-a"
+	a.setReplica("replica-a")
 	id := createWatch(t, db, 900)
 	stepNow(t, a, id) // received -> gathering_context, token 1
 
@@ -69,7 +69,7 @@ func TestThreeReplicasShareWorkWithoutDuplicates(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, name := range []string{"r1", "r2", "r3"} {
 		r := newRunner(db, argo)
-		r.Replica = name
+		r.setReplica(name)
 		r.Config.CanaryWait = time.Nanosecond
 		wg.Go(func() {
 			deadline := time.Now().Add(20 * time.Second)

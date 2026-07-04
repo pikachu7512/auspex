@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"auspex/internal/audit"
+	"auspex/internal/executor"
 )
 
 // Watch is one watches row.
@@ -92,7 +93,8 @@ type outcome struct {
 	stableHash *string
 	canaryHash *string
 	details    map[string]any
-	check      *check // canary check to save with the outcome
+	check      *check            // canary check to save with the outcome
+	actions    []executor.Action // queued in the outbox with the outcome
 }
 
 // ErrFenced means the write carried a stale fencing token or lease: another
@@ -143,14 +145,39 @@ func apply(ctx context.Context, tx pgx.Tx, w Watch, o outcome, replica string) e
 		}
 	}
 	if o.next == w.State {
-		return nil
+		return enqueue(ctx, tx, w, o, replica)
 	}
 	details := map[string]any{"from": w.State, "to": o.next, "reason": o.reason}
 	for k, v := range o.details {
 		details[k] = v
 	}
-	return audit.Record(ctx, tx, audit.Entry{
+	if err := audit.Record(ctx, tx, audit.Entry{
 		WatchID: w.ID, Event: "state_changed", Actor: replica,
 		FencingToken: w.FencingToken, Details: details,
-	})
+	}); err != nil {
+		return err
+	}
+	return enqueue(ctx, tx, w, o, replica)
+}
+
+// enqueue puts o's actions in the outbox, stamped with w's fencing token.
+func enqueue(ctx context.Context, tx pgx.Tx, w Watch, o outcome, replica string) error {
+	for i, a := range o.actions {
+		if a.Key == "" {
+			// One key per decision: the n-th action of this kind for this
+			// watch. Rows are numbered under the watch's row lock (held by
+			// the UPDATE above), so two decisions never share a key.
+			var n int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE watch_id = $1 AND action = $2`,
+				w.ID, a.Kind).Scan(&n); err != nil {
+				return err
+			}
+			a.Key = fmt.Sprintf("watch-%d/%s/%d", w.ID, a.Kind, n+1)
+			o.actions[i].Key = a.Key
+		}
+		if _, err := executor.Enqueue(ctx, tx, w.ID, w.FencingToken, replica, a); err != nil {
+			return err
+		}
+	}
+	return nil
 }

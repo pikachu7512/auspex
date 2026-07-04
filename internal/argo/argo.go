@@ -1,6 +1,6 @@
 // Package argo talks to Argo Rollouts (and the canary's pods) through the
-// Kubernetes API. Pause is the only write; from week 6 it is called by the
-// action executor through the outbox instead of directly.
+// Kubernetes API. Its only write, PauseRollout (fence.go), is called by the
+// action executor through the outbox, never directly by a watch step.
 package argo
 
 import (
@@ -10,7 +10,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
@@ -53,14 +52,6 @@ func (c *Client) Get(ctx context.Context, namespace, name string) (watch.Rollout
 		return watch.RolloutStatus{}, err
 	}
 	return statusFrom(u), nil
-}
-
-// Pause stops the rollout where it is (spec.paused = true), the same as
-// `kubectl argo rollouts pause`. Pausing twice is harmless.
-func (c *Client) Pause(ctx context.Context, namespace, name string) error {
-	_, err := c.dyn.Resource(rolloutsGVR).Namespace(namespace).Patch(ctx, name,
-		types.MergePatchType, []byte(`{"spec":{"paused":true}}`), metav1.PatchOptions{})
-	return err
 }
 
 // PodRestarts sums container restarts over the pods of one Argo ReplicaSet

@@ -12,7 +12,7 @@ rollouts, names the PR responsible, and waits for a human to decide.
 - **Survives itself**: three replicas share work through Postgres leases and fencing
   tokens, so a crashed or frozen replica never causes a duplicate pause, alert or rollback.
 
-Status: **week 5 done — three replicas with leases, takeover and fencing.** See [docs/design.pdf](docs/design.pdf)
+Status: **week 6 done — outbox, idempotency keys and chaos tests; survives replica crashes.** See [docs/design.pdf](docs/design.pdf)
 and [docs/decisions.md](docs/decisions.md).
 
 ## Layout
@@ -47,4 +47,5 @@ make replicas-up     # build and start auspex-1/2/3 (ports 8081-8083)
 make hook PR=42      # send a signed test deploy webhook
 make chaos-kill      # crash the replica that owns the newest watch; watch the takeover
 make chaos-pause     # freeze it instead (zombie); its late writes are fenced
+AUSPEX_FAILPOINT=after-save make replicas-up   # replicas exit right after saving a pause decision
 ```

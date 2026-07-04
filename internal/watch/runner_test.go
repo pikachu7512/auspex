@@ -14,18 +14,22 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"auspex/internal/analyzer"
+	"auspex/internal/executor"
 	"auspex/internal/prom"
 	"auspex/internal/testdb"
 )
 
-// fakeRollouts returns whatever status the test sets and records pauses.
+// fakeRollouts returns whatever status the test sets and records pauses. Its
+// PauseRollout keeps a fence like the real Rollout annotation does.
 type fakeRollouts struct {
 	mu       sync.Mutex
 	st       RolloutStatus
 	err      error
 	restarts int
 	pauseErr error
-	pauses   int
+	pauses   int    // pauses actually applied
+	fence    string // fence state, as in the auspex.dev/fence annotation
+	refused  int    // stale-token pauses refused
 	onGet    func() // runs during Get, e.g. to simulate a freeze and takeover mid-step
 }
 
@@ -47,14 +51,28 @@ func (f *fakeRollouts) Get(context.Context, string, string) (RolloutStatus, erro
 	return st, err
 }
 
-func (f *fakeRollouts) Pause(context.Context, string, string) error {
+func (f *fakeRollouts) PauseRollout(_ context.Context, _, _ string, fe executor.Fence) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.pauseErr != nil {
-		return f.pauseErr
+		return false, f.pauseErr
 	}
+	next, apply, err := executor.CheckFence(f.fence, fe)
+	if errors.Is(err, executor.ErrStale) {
+		f.refused++
+	}
+	if err != nil || !apply {
+		return false, err
+	}
+	f.fence = next
 	f.pauses++
-	return nil
+	return true, nil
+}
+
+func (f *fakeRollouts) pausesApplied() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pauses
 }
 
 func (f *fakeRollouts) PodRestarts(context.Context, string, string) (int, error) {
@@ -75,16 +93,25 @@ func (f *fakeMetrics) Samples(_ context.Context, w prom.Window) (analyzer.Sample
 	return f.canary, f.stable, f.err
 }
 
-func newRunner(db *pgxpool.Pool, r Rollouts) *Runner {
+func newRunner(db *pgxpool.Pool, r *fakeRollouts) *Runner {
 	return newRunnerWithMetrics(db, r, &fakeMetrics{})
 }
 
-func newRunnerWithMetrics(db *pgxpool.Pool, r Rollouts, m Metrics) *Runner {
-	return &Runner{
-		DB: db, Rollouts: r, Metrics: m, Replica: "test-replica",
-		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+func newRunnerWithMetrics(db *pgxpool.Pool, r *fakeRollouts, m Metrics) *Runner {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	run := &Runner{
+		DB: db, Rollouts: r, Metrics: m, Replica: "test-replica", Log: log,
+		Exec:   &executor.Executor{DB: db, Argo: r, Log: log},
 		Config: Config{CheckInterval: time.Minute, CanaryWait: time.Minute},
 	}
+	run.setReplica("test-replica")
+	return run
+}
+
+// setReplica renames a test runner (and its executor).
+func (r *Runner) setReplica(name string) {
+	r.Replica = name
+	r.Exec.Replica = name
 }
 
 func createWatch(t *testing.T, db *pgxpool.Pool, deploymentID int64) int64 {
