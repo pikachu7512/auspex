@@ -58,9 +58,11 @@ Done:
 - Installed via Homebrew: go 1.27, kind, kubectl, helm, kubectl-argo-rollouts, gh,
   k9s, libpq (psql not on PATH yet). VS Code Go extension + gopls installed.
 - git on `main`; repo-local identity Vaibhav Jaiswal <pikachu.vaibhav@gmail.com>.
-  First commit 2a70e7d (weeks 1–3), backdated by the user's request; no Claude
-  attribution lines in commits (user's instruction). Week-4 commit d121054 also
-  backdated (82 days). Remote: https://github.com/pikachu7512/auspex (private), gh logged in
+  Commits are backdated at the user's request (author and committer date set to the
+  same value); no Claude attribution lines in commits (user's instruction). History
+  (all shifted back 3 months on 2026-12-12): ae4be2b weeks 1–3 (2026-06-16 02:35:41),
+  6a74a5f week 4 (06-21 13:00:42), 6deb7cc week 5 (06-26 13:00:42), 1cac4bf week 6
+  (07-04 21:33:24), week 7 (07-15 11:27:00), all +05:30. Weeks 1–6 force-pushed to GitHub. Remote: https://github.com/pikachu7512/auspex (private), gh logged in
   as pikachu7512.
 - OrbStack 2.2.5 installed (Docker 29.8.2), VM memory capped at 9 GB
   (`orbctl config set memory_mib 9216`). `docker` is at /usr/local/bin.
@@ -178,10 +180,33 @@ Done:
   - Gotcha: `kubectl --context X argo rollouts ...` fails ("flags cannot be placed before
     plugin name"); put `--context` after `argo rollouts`.
 
+- **Week 7 done (2026-12-12): AI agent built, tested and run live with Claude.**
+  - `internal/agent`: Messages-API loop (Go SDK v2.21, beta namespace), Haiku 5.5 / Sonnet 5.5
+    (overlapping deploys; with server-side fallbacks), effort medium, prompt caching, 8 tools +
+    strict `submit_verdict`, ≤10 tool calls, 150k-token budget, cost per call from usage.
+    `validate` enforces the citation rules (see decisions.md). Tests use a scripted fake model.
+  - Tools: get_diff (`internal/github`), query_metric (`prom.MetricSeries`, range queries),
+    compare_windows (analyzer), list_new_errors / get_error_detail / get_service_deps
+    (`internal/jaeger`, v3 API at `/jaeger/ui/api/v3/traces` + `/jaeger/ui/api/dependencies`),
+    list_recent_deploys (watches table), get_ticket (not configured until Linear).
+  - Watch: Paused → Investigating → AwaitingApproval; verdict in `verdicts` (fenced) +
+    `verdict_recorded` audit; model down → 3 attempts then statistics-only verdict.
+  - Config: `AUSPEX_AGENT` (auto/on/off), `ANTHROPIC_API_KEY`, `AUSPEX_GITHUB_REPO`,
+    `GITHUB_TOKEN`, `JAEGER_URL` (replicas: `http://auspex-control-plane:30080/jaeger/ui`).
+  - Live: every tool returned real data from Prometheus/Jaeger/Postgres; watch 7 (crash-looping
+    canary, AI off) went paused → investigating → awaiting_approval with a statistics-only verdict.
+  - Jaeger was OOM-killed every ~2 h at 100 users: MEMORY_MAX_TRACES lowered to 10,000.
+  - Live with Claude (watch 8, PR 63, canary `limits.cpu: 10m`): paused 6 min after start
+    (p95 ≈145 ms vs 25 ms); Haiku 5.5 investigated in 14 s, 3 turns, 7 tool calls, cache hits
+    on turns 2–3, **$0.0017**: bad_deploy, PR 63, medium, rollback. A claim citing get_diff was
+    dropped by `validate` (no GitHub token), so no file/line. Product-catalog restored after.
+
 Next:
-1. Week 7: AI agent (8 read-only tools, verdict, blame) for Paused → Investigating.
-2. Not yet built from the doc's week-6 list: Auspex's own metrics (/metrics: takeovers,
-   fenced actions, outbox lag); "Postgres down" chaos run.
+1. Optional: read-only `GITHUB_TOKEN` + `AUSPEX_GITHUB_REPO` and a real PR, for file-level blame.
+   The Anthropic key in `.env` was pasted in chat: user should delete it after the project.
+2. Week 8: Slack (verdict message + Roll back / Turn off flag / Resume buttons), rollback via
+   outbox, Linear (also backs get_ticket).
+3. Still open from week 6: Auspex /metrics; "Postgres down" chaos run.
 
 Known concerns:
 - Traffic: raised to 100 Locust users (product-catalog ≈ 22.5 req/s, cluster ≈ 5.2 GB). Earlier: 50 users (live via `kubectl set env`, and in the values
@@ -198,7 +223,8 @@ Known concerns:
 Open questions for the user:
 - GitHub username is pikachu7512 → rename Go module to `github.com/pikachu7512/auspex`? (ask)
 - Confirm Slack Socket Mode and sentry.io cloud (marked pending in decisions.md).
-- Do they already have Slack, Sentry, Anthropic API accounts?
+- Do they already have Slack, Sentry, Anthropic API accounts? (Anthropic key needed for the
+  week-7 live run; Sentry replaced by Jaeger for now.)
 - Add `/opt/homebrew/opt/libpq/bin` to PATH in ~/.zshrc? (not done; ask)
 
 ## Working conventions

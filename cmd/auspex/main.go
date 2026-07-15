@@ -14,9 +14,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"auspex/internal/agent"
 	"auspex/internal/argo"
 	"auspex/internal/executor"
+	"auspex/internal/github"
 	"auspex/internal/ingest"
+	"auspex/internal/jaeger"
 	"auspex/internal/lease"
 	"auspex/internal/prom"
 	"auspex/internal/store"
@@ -83,6 +89,10 @@ func run(log *slog.Logger, addr, replica string) error {
 		Log:      log,
 		Config:   watch.Config{CheckInterval: checkInterval, LeaseTTL: lease.DefaultTTL},
 	}
+	metrics := runner.Metrics.(*prom.Client)
+	if inv := newInvestigator(log, db, metrics); inv != nil {
+		runner.Agent = inv
+	}
 	if fp := os.Getenv("AUSPEX_FAILPOINT"); fp != "" {
 		// Chaos testing only: die at this point of a step, like a crash.
 		log.Warn("failpoint armed", "failpoint", fp)
@@ -147,6 +157,31 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// newInvestigator builds the AI investigator, or returns nil (statistics-only
+// verdicts) when AUSPEX_AGENT is "off", or "auto" (the default) without
+// ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN. "on" also uses an `ant auth login`
+// profile.
+func newInvestigator(log *slog.Logger, db *pgxpool.Pool, metrics *prom.Client) *agent.Investigator {
+	mode := envOr("AUSPEX_AGENT", "auto")
+	hasKey := os.Getenv("ANTHROPIC_API_KEY") != "" || os.Getenv("ANTHROPIC_AUTH_TOKEN") != ""
+	if mode == "off" || (mode == "auto" && !hasKey) {
+		log.Info("AI investigation off: paused canaries get statistics-only verdicts", "AUSPEX_AGENT", mode)
+		return nil
+	}
+	client := anthropic.NewClient()
+	b := agent.Backends{
+		Metrics: metrics,
+		Traces:  jaeger.New(envOr("JAEGER_URL", "http://localhost:8080/jaeger/ui")),
+		Deploys: agent.DBDeploys{DB: db},
+	}
+	if repo := os.Getenv("AUSPEX_GITHUB_REPO"); repo != "" {
+		b.Code = github.New(repo, os.Getenv("GITHUB_TOKEN"))
+	}
+	log.Info("AI investigation on", "model", agent.DefaultModel, "ambiguous_model", agent.AmbiguousModel,
+		"github_repo", os.Getenv("AUSPEX_GITHUB_REPO"))
+	return &agent.Investigator{Messages: &client.Beta.Messages, Backends: b, Log: log}
 }
 
 func hostname() string {

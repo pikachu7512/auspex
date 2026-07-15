@@ -62,6 +62,11 @@ type Config struct {
 	// one (after an Argo error) sends it without waiting for the next check.
 	ActionRetry time.Duration
 
+	// InvestigationTimeout bounds one AI investigation; InvestigationAttempts
+	// is how many tries (model unreachable) before the statistics-only verdict.
+	InvestigationTimeout  time.Duration
+	InvestigationAttempts int
+
 	PauseStreak            int // consecutive "worse" checks before pausing (design: 3)
 	MetricsFailuresToPause int // consecutive checks without metrics before pausing anyway
 	Analysis               analyzer.Config
@@ -81,6 +86,10 @@ func (c *Config) defaults() {
 	set(&c.WindowMax, 10*time.Minute)
 	set(&c.LeaseTTL, 15*time.Second)
 	set(&c.ActionRetry, 5*time.Second)
+	set(&c.InvestigationTimeout, 3*time.Minute)
+	if c.InvestigationAttempts == 0 {
+		c.InvestigationAttempts = 3
+	}
 	if c.PauseStreak == 0 {
 		c.PauseStreak = 3
 	}
@@ -98,6 +107,7 @@ type Runner struct {
 	Rollouts Rollouts
 	Metrics  Metrics
 	Exec     *executor.Executor // sends the actions steps put in the outbox
+	Agent    Investigator       // explains paused canaries; nil = statistics-only verdicts
 	Replica  string
 	Log      *slog.Logger
 	Config   Config
@@ -235,9 +245,12 @@ func (r *Runner) step(ctx context.Context, w Watch) outcome {
 		return r.gatherContext(ctx, w)
 	case Watching:
 		return r.watch(ctx, w)
+	case Paused:
+		return outcome{next: Investigating, reason: "investigating why the canary is worse"}
+	case Investigating:
+		return r.investigate(ctx, w)
 	default:
-		// Paused, Investigating, AwaitingApproval: their work (AI agent,
-		// Slack) arrives in weeks 7–8. Check back occasionally.
+		// AwaitingApproval: Slack buttons arrive in week 8. Check back occasionally.
 		return outcome{next: w.State, after: time.Hour}
 	}
 }

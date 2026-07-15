@@ -12,7 +12,7 @@ rollouts, names the PR responsible, and waits for a human to decide.
 - **Survives itself**: three replicas share work through Postgres leases and fencing
   tokens, so a crashed or frozen replica never causes a duplicate pause, alert or rollback.
 
-Status: **week 6 done — outbox, idempotency keys and chaos tests; survives replica crashes.** See [docs/design.pdf](docs/design.pdf)
+Status: **week 7 — AI investigation agent built and tested (live run with Claude pending an API key).** See [docs/design.pdf](docs/design.pdf)
 and [docs/decisions.md](docs/decisions.md).
 
 ## Layout

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"auspex/internal/agent"
 	"auspex/internal/audit"
 	"auspex/internal/executor"
 )
@@ -95,6 +96,7 @@ type outcome struct {
 	details    map[string]any
 	check      *check            // canary check to save with the outcome
 	actions    []executor.Action // queued in the outbox with the outcome
+	verdict    *agent.Verdict    // investigation result, saved with the outcome
 }
 
 // ErrFenced means the write carried a stale fencing token or lease: another
@@ -138,6 +140,11 @@ func apply(ctx context.Context, tx pgx.Tx, w Watch, o outcome, replica string) e
 	}
 	if tag.RowsAffected() != 1 {
 		return ErrFenced
+	}
+	if o.verdict != nil {
+		if err := saveVerdict(ctx, tx, w, *o.verdict, replica); err != nil {
+			return err
+		}
 	}
 	if o.check != nil {
 		if err := saveCheck(ctx, tx, w.ID, *o.check, replica, w.FencingToken); err != nil {

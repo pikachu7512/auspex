@@ -69,3 +69,23 @@ opentelemetry-collector:
       pipelines:
         logs:
           exporters: [debug]
+
+# Jaeger keeps traces in memory (600Mi limit). The chart's 25,000 traces don't
+# fit at 100 load-generator users: it was OOM-killed every ~2 hours. 10,000
+# traces is about 5 minutes of traffic, enough for a canary investigation.
+# extraEnv is a list, so the chart's other entries are repeated here.
+jaeger:
+  jaeger:
+    extraEnv:
+      - name: MEMORY_MAX_TRACES
+        value: "10000"
+      - name: PROMETHEUS_ADDR
+        value: prometheus:9090
+      - name: OTEL_COLLECTOR_HOST
+        value: otel-collector
+      - name: OTEL_COLLECTOR_PORT_HTTP
+        value: "4318"
+      - name: JAEGER_HOST
+        value: 0.0.0.0
+      - name: JAEGER_GRPC_PORT
+        value: "4317"

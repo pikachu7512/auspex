@@ -24,6 +24,11 @@ const chaosRuns = 20
 // that step; b is a healthy second replica.
 func chaosWatch(t *testing.T, db *pgxpool.Pool, run int) (a, b *Runner, argo *fakeRollouts, id int64) {
 	t.Helper()
+	// Park earlier runs' watches (paused ones move on to investigating) so
+	// RunOnce only finds this run's watch.
+	if _, err := db.Exec(context.Background(), `UPDATE watches SET next_run_at = now() + interval '1 day'`); err != nil {
+		t.Fatal(err)
+	}
 	argo = &fakeRollouts{}
 	argo.set(RolloutStatus{Phase: "Paused", StableHash: "v1", CurrentHash: "v2", Weight: 5}, nil)
 	m := &fakeMetrics{canary: good, stable: stable}
