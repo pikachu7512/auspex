@@ -28,6 +28,8 @@ type fakeRollouts struct {
 	restarts int
 	pauseErr error
 	pauses   int    // pauses actually applied
+	aborts   int    // rollbacks applied
+	resumes  int    // resumes applied
 	fence    string // fence state, as in the auspex.dev/fence annotation
 	refused  int    // stale-token pauses refused
 	onGet    func() // runs during Get, e.g. to simulate a freeze and takeover mid-step
@@ -67,6 +69,33 @@ func (f *fakeRollouts) PauseRollout(_ context.Context, _, _ string, fe executor.
 	f.fence = next
 	f.pauses++
 	return true, nil
+}
+
+// AbortRollout and ResumeRollout are fenced like PauseRollout and counted.
+func (f *fakeRollouts) AbortRollout(_ context.Context, _, _ string, fe executor.Fence) (bool, error) {
+	return f.fencedOp(fe, &f.aborts)
+}
+
+func (f *fakeRollouts) ResumeRollout(_ context.Context, _, _ string, fe executor.Fence) (bool, error) {
+	return f.fencedOp(fe, &f.resumes)
+}
+
+func (f *fakeRollouts) fencedOp(fe executor.Fence, n *int) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	next, apply, err := executor.CheckFence(f.fence, fe)
+	if err != nil || !apply {
+		return false, err
+	}
+	f.fence = next
+	*n++
+	return true, nil
+}
+
+func (f *fakeRollouts) counts() (pauses, aborts, resumes int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pauses, f.aborts, f.resumes
 }
 
 func (f *fakeRollouts) pausesApplied() int {

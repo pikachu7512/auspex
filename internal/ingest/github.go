@@ -1,4 +1,4 @@
-// Package ingest receives GitHub (and, from week 8, Slack) webhooks. It only
+// Package ingest receives GitHub webhooks (Slack clicks: package slackbot). It only
 // verifies, deduplicates and records; all slow work happens later in the
 // watch runner, so every request is answered well within the 1-second SLO.
 package ingest
@@ -39,6 +39,7 @@ type DeployPayload struct {
 	Rollout   string `json:"rollout,omitempty"`   // defaults to Service
 	Namespace string `json:"namespace,omitempty"` // defaults to DefaultNamespace
 	PR        *int   `json:"pr,omitempty"`
+	Flag      string `json:"flag,omitempty"` // feature flag the change is behind (flagd key)
 }
 
 type deploymentStatusEvent struct {
@@ -141,6 +142,7 @@ func (h *GitHub) deploymentStatus(ctx context.Context, tx pgx.Tx, body []byte) (
 		PR:                 p.PR,
 		SHA:                ev.Deployment.SHA,
 		GitHubDeploymentID: ev.Deployment.ID,
+		Flag:               strings.TrimSpace(p.Flag),
 	}
 	id, created, err := watch.Create(ctx, tx, n, "github")
 	if err != nil {

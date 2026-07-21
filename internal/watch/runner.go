@@ -27,6 +27,7 @@ type RolloutStatus struct {
 	Aborted     bool   // status.abort
 	Paused      bool   // spec.paused: paused by a person or by Auspex
 	Weight      int    // canary traffic weight set by the current step
+	Message     string // status.message, e.g. why Argo calls it Degraded
 }
 
 // Rollouts reads Argo Rollouts and the canary's pods. Writes (pausing) go
@@ -109,8 +110,10 @@ type Runner struct {
 	Exec     *executor.Executor // sends the actions steps put in the outbox
 	Agent    Investigator       // explains paused canaries; nil = statistics-only verdicts
 	Replica  string
-	Log      *slog.Logger
-	Config   Config
+	// GitHubRepo (owner/name) is used for PR links in Slack and Linear.
+	GitHubRepo string
+	Log        *slog.Logger
+	Config     Config
 
 	// Failpoint, if set, is called at named points of a step; returning true
 	// stops the step there, as if the process had died. Points: "after-save"
@@ -249,8 +252,9 @@ func (r *Runner) step(ctx context.Context, w Watch) outcome {
 		return outcome{next: Investigating, reason: "investigating why the canary is worse"}
 	case Investigating:
 		return r.investigate(ctx, w)
+	case AwaitingApproval:
+		return r.awaitApproval(ctx, w)
 	default:
-		// AwaitingApproval: Slack buttons arrive in week 8. Check back occasionally.
 		return outcome{next: w.State, after: time.Hour}
 	}
 }
@@ -294,6 +298,12 @@ func (r *Runner) watch(ctx context.Context, w Watch) outcome {
 		return outcome{next: Healthy, reason: "canary promoted to 100%"}
 	case st.Aborted && st.CurrentHash == canary:
 		return outcome{next: RolledBack, reason: "rollout aborted outside Auspex"}
+	case st.Phase == "Degraded" && st.CurrentHash == canary:
+		// Argo gave up on the canary (e.g. its pods never became ready
+		// before the progress deadline). It gets no traffic, so the
+		// statistics would wait forever: pause now and ask a human.
+		return r.pause(w, "hard failure: Argo reports the canary Degraded: "+st.Message,
+			map[string]any{"argo_message": st.Message})
 	case st.CurrentHash != canary:
 		return outcome{next: Superseded, reason: "a newer deploy replaced this canary",
 			details: map[string]any{"new_hash": st.CurrentHash}}
@@ -332,7 +342,7 @@ func (r *Runner) watch(ctx context.Context, w Watch) outcome {
 	case analyzer.HardFailure:
 		o = r.pause(w, "hard failure: "+res.Reasons[0], details)
 	case analyzer.Worse:
-		prior, err := worseStreak(ctx, r.DB, w.ID, r.Config.PauseStreak-1)
+		prior, err := worseStreak(ctx, r.DB, w.ID, w.StateChangedAt, r.Config.PauseStreak-1)
 		if err != nil {
 			return r.retryCheck(w, err)
 		}
@@ -402,17 +412,18 @@ func saveCheck(ctx context.Context, tx pgx.Tx, watchID int64, c check, replica s
 	return nil
 }
 
-// worseStreak counts how many of the latest saved judged checks
-// (insufficient-data checks don't count either way) were "worse", stopping
-// at the first that wasn't.
-func worseStreak(ctx context.Context, db *pgxpool.Pool, watchID int64, limit int) (int, error) {
+// worseStreak counts how many of the latest saved judged checks since the
+// watch (re)entered Watching (insufficient-data checks don't count either
+// way) were "worse", stopping at the first that wasn't. Checks from before a
+// resume don't count: a human looked at those and let the canary go on.
+func worseStreak(ctx context.Context, db *pgxpool.Pool, watchID int64, since time.Time, limit int) (int, error) {
 	if limit <= 0 {
 		return 0, nil
 	}
 	rows, err := db.Query(ctx, `
 		SELECT details->>'verdict' FROM checks
-		WHERE watch_id = $1 AND details->>'verdict' <> 'insufficient'
-		ORDER BY id DESC LIMIT $2`, watchID, limit)
+		WHERE watch_id = $1 AND details->>'verdict' <> 'insufficient' AND at >= $3
+		ORDER BY id DESC LIMIT $2`, watchID, limit, since)
 	if err != nil {
 		return 0, err
 	}

@@ -26,6 +26,7 @@ func main() {
 	secret := flag.String("secret", os.Getenv("GITHUB_WEBHOOK_SECRET"), "webhook secret (default $GITHUB_WEBHOOK_SECRET)")
 	service := flag.String("service", "product-catalog", "service in the deploy payload")
 	pr := flag.Int("pr", 0, "PR number (0 = none)")
+	flagKey := flag.String("flag", "", "feature flag the change is behind (flagd key; empty = none)")
 	sha := flag.String("sha", "", "commit SHA (default random)")
 	deployment := flag.Int64("deployment", time.Now().UnixNano()%1e9, "GitHub deployment ID")
 	state := flag.String("state", "success", "deployment status state")
@@ -44,7 +45,7 @@ func main() {
 		*delivery = randomHex(16)
 	}
 
-	payload := ingest.DeployPayload{Service: *service}
+	payload := ingest.DeployPayload{Service: *service, Flag: *flagKey}
 	if *pr != 0 {
 		payload.PR = pr
 	}

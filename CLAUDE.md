@@ -61,8 +61,9 @@ Done:
   Commits are backdated at the user's request (author and committer date set to the
   same value); no Claude attribution lines in commits (user's instruction). History
   (all shifted back 3 months on 2026-12-12): ae4be2b weeks 1–3 (2026-06-16 02:35:41),
-  6a74a5f week 4 (06-21 13:00:42), 6deb7cc week 5 (06-26 13:00:42), 1cac4bf week 6
-  (07-04 21:33:24), week 7 (07-15 11:27:00), all +05:30. Weeks 1–6 force-pushed to GitHub. Remote: https://github.com/pikachu7512/auspex (private), gh logged in
+  6a74a5f week 4 (06-21 13:00:42), 49e256d week 5 (06-26 16:35:24), e533074 week 6
+  (07-04 21:33:24), 0475561 week 7 (07-15 11:27:00), week 8 (07-21 23:31:07), all +05:30. Weeks 1–7
+  pushed to GitHub (force push after the week-5 date change). Remote: https://github.com/pikachu7512/auspex (private), gh logged in
   as pikachu7512.
 - OrbStack 2.2.5 installed (Docker 29.8.2), VM memory capped at 9 GB
   (`orbctl config set memory_mib 9216`). `docker` is at /usr/local/bin.
@@ -201,12 +202,42 @@ Done:
     on turns 2–3, **$0.0017**: bad_deploy, PR 63, medium, rollback. A claim citing get_diff was
     dropped by `validate` (no GitHub token), so no file/line. Product-catalog restored after.
 
+- **Week 8 (2026-12-12/13): Slack approval, rollback / flag-off / resume, Linear — built, tested, rollback run live (fake clicks; no Slack app yet).**
+  - Migration 0002: `watches.flag` (from deploy payload `"flag"`), `decision`/`decided_by`/`decision_key`,
+    `slack_channel`/`slack_ts`.
+  - `internal/notify` renders the verdict message (buttons `auspex_rollback|flag_off|resume`, value = watch ID),
+    thread replies and the Linear bug text. Verdict message queued with AwaitingApproval (`slack_post`).
+  - `internal/slackbot`: `Client.Post` (metadata carries the outbox key; searches the last 100 messages first),
+    `Clicks` (approvers = `AUSPEX_SLACK_APPROVERS`, then `watch.Decide`, answers via response_url),
+    Socket Mode (`SLACK_APP_TOKEN`) and signed `POST /webhooks/slack` (`SLACK_SIGNING_SECRET`).
+  - `watch.Decide` (any replica): conditional UPDATE while awaiting_approval and undecided; refusals audited.
+    Owner's `awaitApproval`: queue action (key `slack/<watch>/<action_ts>`) + reply + bug → all sent → final state.
+  - Executor actions: `abort_rollout`, `resume_rollout` (`internal/argo/fence.go`), `flag_off` (`internal/flagd`,
+    flagd UI API at `/feature/api/read|write`), `slack_post`, `linear_issue` (`internal/linear`, UUIDv5 issue IDs).
+  - Resume → Watching; the pause streak counts only checks since the resume.
+  - `cmd/fakeclick` / `make click WATCH= DECISION=rollback|flag_off|resume [USER_ID=]`: signed fake click.
+    `.env` has a random local `SLACK_SIGNING_SECRET` and `AUSPEX_SLACK_APPROVERS=U_LOCAL`.
+  - Tests: approval flow (double click → one rollback, flag-off, resume + fresh streak, crash after rollback sent,
+    Slack down), slackbot (signature, post dedupe, approvers, HTTP endpoint), flagd, linear. Two protections
+    disabled once each to confirm a test fails.
+  - The OrbStack VM hung for ~10 min after `make replicas-up` rebuilt the image (Mac 4 GB swap) and recovered
+    by itself; afterwards Linkerd identity issued no certs (new pods' proxies crash-looped) until
+    `kubectl -n linkerd rollout restart deploy`.
+  - That exposed a gap: watch 9's canary never got ready (proxy `Init:CrashLoopBackOff`, 0 requests) and Auspex
+    judged "insufficient" for 25 min. Fixed: init-container restarts count, Argo Degraded → pause at once.
+  - Live (watch 9, PR 64): paused on restarts → Haiku verdict inconclusive/low ($0.0017, Jaeger 504s) →
+    `make click`: non-approver refused, approver accepted, double click refused ("Already decided"), forged
+    signature 401 → abort sent once (key `slack/9/<action_ts>`, fence token 3) → rolled_back 6 s after the
+    click; Argo sent all traffic to stable. Product-catalog restored to Healthy afterwards.
+  - Not run live yet: Turn off flag, Resume, real Slack buttons, Linear.
+
 Next:
-1. Optional: read-only `GITHUB_TOKEN` + `AUSPEX_GITHUB_REPO` and a real PR, for file-level blame.
-   The Anthropic key in `.env` was pasted in chat: user should delete it after the project.
-2. Week 8: Slack (verdict message + Roll back / Turn off flag / Resume buttons), rollback via
-   outbox, Linear (also backs get_ticket).
-3. Still open from week 6: Auspex /metrics; "Postgres down" chaos run.
+1. Optional live runs: Resume and Turn off flag (`make hook FLAG=...`, `make click DECISION=flag_off`).
+2. User's Slack app (Socket Mode, bot scopes chat:write + channels:history, app token connections:write,
+   interactivity on) and Linear key + team ID, then the same run with real buttons.
+3. Optional: read-only `GITHUB_TOKEN` + `AUSPEX_GITHUB_REPO` for file-level blame. The Anthropic key in
+   `.env` was pasted in chat: user should delete it after the project.
+4. Still open from week 6: Auspex /metrics; "Postgres down" chaos run.
 
 Known concerns:
 - Traffic: raised to 100 Locust users (product-catalog ≈ 22.5 req/s, cluster ≈ 5.2 GB). Earlier: 50 users (live via `kubectl set env`, and in the values

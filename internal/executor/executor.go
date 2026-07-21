@@ -1,5 +1,6 @@
-// Package executor sends Auspex's actions (pause a rollout; later Slack
-// messages, rollbacks, Linear bugs, flag changes) through the outbox.
+// Package executor sends Auspex's actions (pause, roll back or resume a
+// rollout; turn a feature flag off; Slack messages; Linear bugs) through the
+// outbox.
 //
 // A step never calls Argo or Slack directly. It writes an outbox row in the
 // same transaction as the state change that decided the action, so the two
@@ -29,7 +30,12 @@ import (
 
 // Action kinds.
 const (
-	PauseRollout = "pause_rollout"
+	PauseRollout  = "pause_rollout"
+	AbortRollout  = "abort_rollout"  // roll back: Argo sends all traffic to stable
+	ResumeRollout = "resume_rollout" // a human said the canary may go on
+	FlagOff       = "flag_off"       // turn the deploy's feature flag off in flagd
+	SlackPost     = "slack_post"     // verdict message with buttons, or a reply in its thread
+	LinearIssue   = "linear_issue"   // file a bug for a rolled-back or flagged-off deploy
 )
 
 // Fence travels with every action to its target.
@@ -47,18 +53,79 @@ var ErrStale = errors.New("stale fencing token: a newer owner has already acted"
 // must not send anything for it.
 var ErrFenced = errors.New("fenced: not the watch's owner with this token")
 
-// Argo is the Argo Rollouts side of the executor.
+// Argo is the Argo Rollouts side of the executor. Each write is fenced at
+// the Rollout (annotation auspex.dev/fence). applied is false when f.Key had
+// already been applied (the duplicate was suppressed).
 type Argo interface {
-	// PauseRollout pauses namespace/name unless f.Key was already applied.
-	// applied is false when it had been (the duplicate was suppressed).
 	PauseRollout(ctx context.Context, namespace, name string, f Fence) (applied bool, err error)
+	AbortRollout(ctx context.Context, namespace, name string, f Fence) (applied bool, err error)
+	ResumeRollout(ctx context.Context, namespace, name string, f Fence) (applied bool, err error)
 }
 
-// PausePayload is the outbox payload of a pause_rollout action.
+// Flags turns feature flags off (flagd). Turning a flag off is idempotent;
+// applied is false when it was already off.
+type Flags interface {
+	TurnOff(ctx context.Context, flag string, f Fence) (applied bool, err error)
+}
+
+// Slack posts messages. A message carries f.Key, and Post returns the
+// existing message instead of posting again when one with that key is
+// already in the channel (a resend after "posted, not yet marked sent").
+type Slack interface {
+	Post(ctx context.Context, m SlackMessage, f Fence) (ref SlackRef, applied bool, err error)
+}
+
+// Tickets files bugs (Linear). The issue ID is derived from f.Key, so a
+// resend finds the issue it created before (applied = false).
+type Tickets interface {
+	CreateIssue(ctx context.Context, title, description string, f Fence) (ref string, applied bool, err error)
+}
+
+// PausePayload is the outbox payload of the rollout actions (pause, abort,
+// resume).
 type PausePayload struct {
 	Namespace string `json:"namespace"`
 	Rollout   string `json:"rollout"`
 	Reason    string `json:"reason"`
+}
+
+// RolloutPayload is the payload of abort_rollout and resume_rollout.
+type RolloutPayload = PausePayload
+
+// FlagPayload is the payload of flag_off.
+type FlagPayload struct {
+	Flag string `json:"flag"`
+}
+
+// SlackPayload is the payload of slack_post.
+type SlackPayload struct {
+	Text   string          `json:"text"`             // fallback text (notifications)
+	Blocks json.RawMessage `json:"blocks,omitempty"` // Block Kit layout
+	// Verdict: this is the watch's verdict message; its channel and ts are
+	// saved on the watch so later replies go in its thread.
+	Verdict bool `json:"verdict,omitempty"`
+	// Thread: reply in the thread of the watch's verdict message.
+	Thread bool `json:"thread,omitempty"`
+}
+
+// SlackMessage is what Slack.Post sends.
+type SlackMessage struct {
+	Text     string
+	Blocks   json.RawMessage
+	ThreadTS string // reply in this thread; empty for a new message
+	Channel  string // empty: the configured channel
+}
+
+// SlackRef identifies a posted message.
+type SlackRef struct {
+	Channel string
+	TS      string
+}
+
+// IssuePayload is the payload of linear_issue.
+type IssuePayload struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
 }
 
 // Action is one action a step decided on.
@@ -99,6 +166,9 @@ func Enqueue(ctx context.Context, tx pgx.Tx, watchID, token int64, actor string,
 type Executor struct {
 	DB      *pgxpool.Pool
 	Argo    Argo
+	Flags   Flags   // nil: flag_off is never queued
+	Slack   Slack   // nil: Slack messages are never queued
+	Tickets Tickets // nil: Linear issues are never queued
 	Replica string
 	Log     *slog.Logger
 
@@ -168,17 +238,7 @@ func (e *Executor) deliver(ctx context.Context, watchID, token int64, p pending)
 	}
 
 	// Send. Check 2 happens at the target.
-	var applied bool
-	switch p.kind {
-	case PauseRollout:
-		var pl PausePayload
-		if err := json.Unmarshal(p.payload, &pl); err != nil {
-			return fmt.Errorf("outbox %d: payload: %w", p.id, err)
-		}
-		applied, err = e.Argo.PauseRollout(ctx, pl.Namespace, pl.Rollout, f)
-	default:
-		err = fmt.Errorf("unknown action %q", p.kind)
-	}
+	applied, result, save, err := e.send(ctx, watchID, f, p)
 	if errors.Is(err, ErrStale) {
 		return e.fenced(ctx, f, p, "target")
 	}
@@ -201,14 +261,104 @@ func (e *Executor) deliver(ctx context.Context, watchID, token int64, p pending)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
+		if save != nil {
+			if err := save(tx); err != nil {
+				return err
+			}
+		}
 		e.Log.Info("action sent", "watch", watchID, "action", p.kind, "key", p.key,
-			"fencing_token", token, "duplicate_suppressed", !applied)
+			"fencing_token", token, "duplicate_suppressed", !applied, "result", result)
+		details := map[string]any{"outbox_id": p.id, "action": p.kind, "key": p.key, "already_applied": !applied}
+		if result != "" {
+			details["result"] = result
+		}
 		return audit.Record(ctx, tx, audit.Entry{
 			WatchID: watchID, Event: "action_sent", Actor: e.Replica, FencingToken: token,
-			Details: map[string]any{"outbox_id": p.id, "action": p.kind, "key": p.key, "already_applied": !applied},
+			Details: details,
 		})
 	})
 }
+
+// send delivers one action to its target. result describes what was made
+// (a Slack message ts, a Linear issue), and save, if set, records it in the
+// same transaction that marks the row sent.
+func (e *Executor) send(ctx context.Context, watchID int64, f Fence, p pending) (applied bool, result string, save func(pgx.Tx) error, err error) {
+	decode := func(v any) error {
+		if err := json.Unmarshal(p.payload, v); err != nil {
+			return fmt.Errorf("outbox %d: payload: %w", p.id, err)
+		}
+		return nil
+	}
+	switch p.kind {
+	case PauseRollout, AbortRollout, ResumeRollout:
+		var pl RolloutPayload
+		if err := decode(&pl); err != nil {
+			return false, "", nil, err
+		}
+		op := map[string]func(context.Context, string, string, Fence) (bool, error){
+			PauseRollout: e.Argo.PauseRollout, AbortRollout: e.Argo.AbortRollout, ResumeRollout: e.Argo.ResumeRollout,
+		}[p.kind]
+		applied, err = op(ctx, pl.Namespace, pl.Rollout, f)
+		return applied, "", nil, err
+
+	case FlagOff:
+		var pl FlagPayload
+		if err := decode(&pl); err != nil {
+			return false, "", nil, err
+		}
+		if e.Flags == nil {
+			return false, "", nil, errNotConfigured
+		}
+		applied, err = e.Flags.TurnOff(ctx, pl.Flag, f)
+		return applied, pl.Flag, nil, err
+
+	case SlackPost:
+		var pl SlackPayload
+		if err := decode(&pl); err != nil {
+			return false, "", nil, err
+		}
+		if e.Slack == nil {
+			return false, "", nil, errNotConfigured
+		}
+		m := SlackMessage{Text: pl.Text, Blocks: pl.Blocks}
+		if pl.Thread {
+			var ch, ts *string
+			if err := e.DB.QueryRow(ctx, `SELECT slack_channel, slack_ts FROM watches WHERE id = $1`,
+				watchID).Scan(&ch, &ts); err != nil {
+				return false, "", nil, err
+			}
+			if ch != nil && ts != nil {
+				m.Channel, m.ThreadTS = *ch, *ts
+			}
+		}
+		ref, applied, err := e.Slack.Post(ctx, m, f)
+		if err != nil {
+			return false, "", nil, err
+		}
+		if pl.Verdict {
+			save = func(tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `UPDATE watches SET slack_channel = $2, slack_ts = $3 WHERE id = $1`,
+					watchID, ref.Channel, ref.TS)
+				return err
+			}
+		}
+		return applied, ref.Channel + "/" + ref.TS, save, nil
+
+	case LinearIssue:
+		var pl IssuePayload
+		if err := decode(&pl); err != nil {
+			return false, "", nil, err
+		}
+		if e.Tickets == nil {
+			return false, "", nil, errNotConfigured
+		}
+		ref, applied, err := e.Tickets.CreateIssue(ctx, pl.Title, pl.Description, f)
+		return applied, ref, nil, err
+	}
+	return false, "", nil, fmt.Errorf("unknown action %q", p.kind)
+}
+
+var errNotConfigured = errors.New("target not configured in this Auspex installation")
 
 // fenced records a refused delivery: proof that zombie protection worked.
 // The row stays pending; its rightful owner delivers it.

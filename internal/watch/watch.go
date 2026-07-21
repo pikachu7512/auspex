@@ -30,6 +30,10 @@ type Watch struct {
 	CanaryHash         *string
 	FencingToken       int64
 	CreatedAt          time.Time
+	Flag               *string // feature flag the change is behind, if any
+	Decision           *string // a human's decision while awaiting approval
+	DecidedBy          *string
+	DecisionKey        *string // idempotency key of the action the decision causes
 }
 
 // NewWatch is what a deploy webhook knows about a deploy.
@@ -40,17 +44,18 @@ type NewWatch struct {
 	PR                 *int
 	SHA                string
 	GitHubDeploymentID int64
+	Flag               string // optional
 }
 
 // Create inserts a watch in state Received, due now, and audits it. created is
 // false if a watch for the same GitHub deployment already exists.
 func Create(ctx context.Context, tx pgx.Tx, n NewWatch, actor string) (id int64, created bool, err error) {
 	err = tx.QueryRow(ctx, `
-		INSERT INTO watches (service, namespace, rollout, pr, sha, github_deployment_id)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO watches (service, namespace, rollout, pr, sha, github_deployment_id, flag)
+		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''))
 		ON CONFLICT (github_deployment_id) DO NOTHING
 		RETURNING id`,
-		n.Service, n.Namespace, n.Rollout, n.PR, n.SHA, n.GitHubDeploymentID).Scan(&id)
+		n.Service, n.Namespace, n.Rollout, n.PR, n.SHA, n.GitHubDeploymentID, n.Flag).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -61,20 +66,22 @@ func Create(ctx context.Context, tx pgx.Tx, n NewWatch, actor string) (id int64,
 		WatchID: id, Event: "watch_created", Actor: actor,
 		Details: map[string]any{
 			"service": n.Service, "namespace": n.Namespace, "rollout": n.Rollout,
-			"pr": n.PR, "sha": n.SHA, "github_deployment_id": n.GitHubDeploymentID,
+			"pr": n.PR, "sha": n.SHA, "github_deployment_id": n.GitHubDeploymentID, "flag": n.Flag,
 		},
 	})
 	return id, err == nil, err
 }
 
 const watchColumns = `id, service, namespace, rollout, pr, sha, github_deployment_id, state,
-	state_changed_at, attempts, last_error, stable_hash, canary_hash, fencing_token, created_at`
+	state_changed_at, attempts, last_error, stable_hash, canary_hash, fencing_token, created_at,
+	flag, decision, decided_by, decision_key`
 
 func scanWatch(row pgx.Row) (Watch, error) {
 	var w Watch
 	err := row.Scan(&w.ID, &w.Service, &w.Namespace, &w.Rollout, &w.PR, &w.SHA,
 		&w.GitHubDeploymentID, &w.State, &w.StateChangedAt, &w.Attempts, &w.LastError,
-		&w.StableHash, &w.CanaryHash, &w.FencingToken, &w.CreatedAt)
+		&w.StableHash, &w.CanaryHash, &w.FencingToken, &w.CreatedAt,
+		&w.Flag, &w.Decision, &w.DecidedBy, &w.DecisionKey)
 	return w, err
 }
 
@@ -130,6 +137,11 @@ func apply(ctx context.Context, tx pgx.Tx, w Watch, o outcome, replica string) e
 			last_error       = $5,
 			stable_hash      = COALESCE($6, stable_hash),
 			canary_hash      = COALESCE($7, canary_hash),
+			-- A decision is used up once the watch leaves awaiting_approval
+			-- (a resumed watch can be paused and decided on again).
+			decision         = CASE WHEN state <> $2 THEN NULL ELSE decision END,
+			decided_by       = CASE WHEN state <> $2 THEN NULL ELSE decided_by END,
+			decision_key     = CASE WHEN state <> $2 THEN NULL ELSE decision_key END,
 			owner_replica    = CASE WHEN $11 THEN NULL ELSE owner_replica END,
 			lease_expires_at = CASE WHEN $11 THEN NULL ELSE lease_expires_at END
 		WHERE id = $1 AND state = $8 AND owner_replica = $9 AND fencing_token = $10`,

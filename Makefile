@@ -8,7 +8,7 @@ LINKERD             := edge-26.12.2
 LINKERD_SHA256      := acf1901328946fef851cf5862fa6222538edc27f349a0d8caaebf97a7c7c9212
 L5D                 := bin/linkerd
 
-.PHONY: tools-check up cluster-up cluster-down helm-repos stack-up linkerd-cli mesh-up rollouts-up stack-status db-up db-down db-psql build test run hook replicas-up replicas-down replicas-ps replicas-logs chaos-kill chaos-pause
+.PHONY: click tools-check up cluster-up cluster-down helm-repos stack-up linkerd-cli mesh-up rollouts-up stack-status db-up db-down db-psql build test run hook replicas-up replicas-down replicas-ps replicas-logs chaos-kill chaos-pause
 
 tools-check:
 	@for t in $(TOOLS); do \
@@ -119,8 +119,15 @@ chaos-kill:
 chaos-pause:
 	chaos/owner.sh pause $(WATCH)
 
-# Send a signed test deploy webhook: make hook SERVICE=product-catalog PR=42
+# Send a signed test deploy webhook: make hook SERVICE=product-catalog PR=42 [FLAG=productCatalogFailure]
 SERVICE ?= product-catalog
 PR      ?= 0
+FLAG    ?=
 hook:
-	set -a && . ./.env && set +a && go run ./cmd/fakehook -service $(SERVICE) -pr $(PR)
+	set -a && . ./.env && set +a && go run ./cmd/fakehook -service $(SERVICE) -pr $(PR) -flag "$(FLAG)"
+
+# Send a signed Slack button click (no Slack needed): make click WATCH=9 DECISION=rollback [USER=U123]
+DECISION ?= rollback
+USER_ID  ?= U_LOCAL
+click:
+	set -a && . ./.env && set +a && go run ./cmd/fakeclick -watch $(WATCH) -decision $(DECISION) -user $(USER_ID)

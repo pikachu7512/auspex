@@ -1,6 +1,6 @@
 // Package argo talks to Argo Rollouts (and the canary's pods) through the
-// Kubernetes API. Its only write, PauseRollout (fence.go), is called by the
-// action executor through the outbox, never directly by a watch step.
+// Kubernetes API. Its writes (pause, resume, abort: fence.go) are called by
+// the action executor through the outbox, never directly by a watch step.
 package argo
 
 import (
@@ -55,8 +55,10 @@ func (c *Client) Get(ctx context.Context, namespace, name string) (watch.Rollout
 }
 
 // PodRestarts sums container restarts over the pods of one Argo ReplicaSet
-// (label rollouts-pod-template-hash). Sidecars such as the Linkerd proxy run
-// as init containers and are not counted.
+// (label rollouts-pod-template-hash), init containers included: the Linkerd
+// proxy runs as a native sidecar (an init container), and when it
+// crash-loops the pod never becomes ready and gets no traffic, so restarts
+// are the only signal (seen live: Init:CrashLoopBackOff, 0 requests).
 func (c *Client) PodRestarts(ctx context.Context, namespace, podTemplateHash string) (int, error) {
 	pods, err := c.core.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: "rollouts-pod-template-hash=" + podTemplateHash,
@@ -67,6 +69,9 @@ func (c *Client) PodRestarts(ctx context.Context, namespace, podTemplateHash str
 	n := 0
 	for _, p := range pods.Items {
 		for _, cs := range p.Status.ContainerStatuses {
+			n += int(cs.RestartCount)
+		}
+		for _, cs := range p.Status.InitContainerStatuses {
 			n += int(cs.RestartCount)
 		}
 	}
@@ -88,5 +93,6 @@ func statusFrom(u *unstructured.Unstructured) watch.RolloutStatus {
 		Aborted:     aborted,
 		Paused:      paused,
 		Weight:      int(weight),
+		Message:     str("status", "message"),
 	}
 }

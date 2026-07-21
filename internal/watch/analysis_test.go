@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -33,12 +34,16 @@ var (
 )
 
 // startWatching creates a watch and steps it into Watching on canary v2.
+// nextDeployment keeps GitHub deployment IDs unique when a test starts
+// several watches.
+var nextDeployment atomic.Int64
+
 func startWatching(t *testing.T, db *pgxpool.Pool, m *fakeMetrics) (*Runner, *fakeRollouts, int64) {
 	t.Helper()
 	argo := &fakeRollouts{}
 	argo.set(RolloutStatus{Phase: "Paused", StableHash: "v1", CurrentHash: "v2", Weight: 5}, nil)
 	r := newRunnerWithMetrics(db, argo, m)
-	id := createWatch(t, db, 77)
+	id := createWatch(t, db, 77+nextDeployment.Add(1))
 	stepNow(t, r, id)
 	if w := stepNow(t, r, id); w.State != Watching {
 		t.Fatalf("setup: state %s", w.State)
@@ -127,6 +132,23 @@ func TestRestartPausesEvenWithoutMetrics(t *testing.T) {
 	argo.restarts = 1
 	if w := stepNow(t, r, id); w.State != Paused {
 		t.Fatalf("state %s", w.State)
+	}
+}
+
+// Seen live: the canary's sidecar crash-looped, the pod never became ready,
+// got no traffic, and Argo marked the rollout Degraded. Without this the
+// watch judged "insufficient" forever.
+func TestDegradedCanaryPausesImmediately(t *testing.T) {
+	db := testdb.Open(t)
+	r, argo, id := startWatching(t, db, &fakeMetrics{canary: tiny, stable: stable})
+	argo.set(RolloutStatus{Phase: "Degraded", StableHash: "v1", CurrentHash: "v2",
+		Message: `ProgressDeadlineExceeded: ReplicaSet "pc-v2" has timed out progressing.`}, nil)
+	w := stepNow(t, r, id)
+	if w.State != Paused {
+		t.Fatalf("state %s, want paused", w.State)
+	}
+	if argo.pausesApplied() != 1 {
+		t.Fatalf("pauses = %d", argo.pausesApplied())
 	}
 }
 

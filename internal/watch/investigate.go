@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"auspex/internal/agent"
 	"auspex/internal/audit"
+	"auspex/internal/executor"
+	"auspex/internal/notify"
 )
 
 // Investigator explains a paused canary (package agent).
@@ -29,7 +32,7 @@ func (r *Runner) investigate(ctx context.Context, w Watch) outcome {
 	}
 	if r.Agent == nil {
 		v := agent.StatisticsOnly(in, "AI investigation is not configured")
-		return outcome{next: AwaitingApproval, reason: "statistics-only verdict", verdict: &v}
+		return r.awaitingApproval(ctx, w, v, "statistics-only verdict", nil)
 	}
 	actx, cancel := context.WithTimeout(ctx, r.Config.InvestigationTimeout)
 	defer cancel()
@@ -43,10 +46,10 @@ func (r *Runner) investigate(ctx context.Context, w Watch) outcome {
 			why = "the AI model could not be reached"
 		}
 		fb := agent.StatisticsOnly(in, fmt.Sprintf("%s after %d attempts: %v", why, w.Attempts+1, err))
-		return outcome{next: AwaitingApproval, reason: "statistics-only verdict: " + why, verdict: &fb}
+		return r.awaitingApproval(ctx, w, fb, "statistics-only verdict: "+why, nil)
 	}
-	return outcome{next: AwaitingApproval, reason: "investigation finished: " + v.Verdict, verdict: &v,
-		details: map[string]any{"verdict": v.Verdict, "model": v.Model, "cost_usd": v.CostUSD, "tool_calls": v.ToolCalls}}
+	return r.awaitingApproval(ctx, w, v, "investigation finished: "+v.Verdict,
+		map[string]any{"verdict": v.Verdict, "model": v.Model, "cost_usd": v.CostUSD, "tool_calls": v.ToolCalls})
 }
 
 // agentInput collects what the investigation starts from.
@@ -149,4 +152,67 @@ func causeLine(v agent.Verdict) int {
 		return 0
 	}
 	return v.Cause.Line
+}
+
+// latestVerdict reads back the newest saved verdict for a watch (nil if none).
+func latestVerdict(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, watchID int64) (*agent.Verdict, error) {
+	var (
+		v        agent.Verdict
+		pr       *int
+		file     *string
+		model    *string
+		cost     *float64
+		evidence []byte
+	)
+	err := db.QueryRow(ctx, `
+		SELECT verdict, cause_pr, cause_file, COALESCE(confidence, ''), evidence, model, cost_usd::float8
+		FROM verdicts WHERE watch_id = $1 ORDER BY id DESC LIMIT 1`, watchID).
+		Scan(&v.Verdict, &pr, &file, &v.Confidence, &evidence, &model, &cost)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var e struct {
+		Summary         string           `json:"summary"`
+		Items           []agent.Evidence `json:"items"`
+		SuggestedAction string           `json:"suggested_action"`
+		ToolCalls       int              `json:"tool_calls"`
+		Notes           []string         `json:"notes"`
+		CauseLine       int              `json:"cause_line"`
+	}
+	if err := json.Unmarshal(evidence, &e); err != nil {
+		return nil, fmt.Errorf("verdict evidence: %w", err)
+	}
+	v.Summary, v.Evidence, v.SuggestedAction, v.ToolCalls, v.Notes =
+		e.Summary, e.Items, e.SuggestedAction, e.ToolCalls, e.Notes
+	if pr != nil {
+		v.Cause = &agent.Cause{PR: *pr, File: deref(file), Line: e.CauseLine}
+	}
+	if model != nil {
+		v.Model = *model
+	}
+	if cost != nil {
+		v.CostUSD = *cost
+	}
+	return &v, nil
+}
+
+// awaitingApproval is the outcome of an investigation: AwaitingApproval with
+// the verdict, plus the verdict message for Slack when Slack is configured.
+func (r *Runner) awaitingApproval(ctx context.Context, w Watch, v agent.Verdict, reason string, details map[string]any) outcome {
+	o := outcome{next: AwaitingApproval, reason: reason, verdict: &v, details: details, after: time.Hour}
+	if r.Exec != nil && r.Exec.Slack != nil {
+		nw, err := r.notifyWatch(ctx, w)
+		if err != nil {
+			return r.retry(w, err)
+		}
+		text, blocks := notify.Verdict(nw, v)
+		o.actions = []executor.Action{{Kind: executor.SlackPost,
+			Payload: executor.SlackPayload{Text: text, Blocks: blocks, Verdict: true}}}
+	}
+	return o
 }
