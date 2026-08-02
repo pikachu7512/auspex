@@ -1,0 +1,16 @@
+{
+ "number": 117,
+ "title": "Preallocate the product slice",
+ "body": "Small allocation saving in getProductsFromRows.",
+ "author": "sam-r",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/main.go",
+   "status": "modified",
+   "additions": 1,
+   "deletions": 1,
+   "patch": "@@ -297,7 +297,7 @@ func getProductFromDB(ctx context.Context, productID string) (*pb.Product, error\n }\n \n func getProductsFromRows(ctx context.Context, rows *sql.Rows) ([]*pb.Product, error) {\n-\tvar products []*pb.Product\n+\tproducts := make([]*pb.Product, 0, 16)\n \n \tfor rows.Next() {\n \t\tvar id, name, description, picture, currencyCode, categoriesStr string\n"
+  }
+ ]
+}

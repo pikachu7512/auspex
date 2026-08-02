@@ -1,0 +1,16 @@
+{
+ "number": 119,
+ "title": "Test parseProductRow category trimming",
+ "body": "Test only.",
+ "author": "omar-f",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/parse_test.go",
+   "status": "added",
+   "additions": 10,
+   "deletions": 0,
+   "patch": "@@ -0,0 +1,10 @@\n+package main\n+\n+import \"testing\"\n+\n+func TestParseProductRowTrimsCategories(t *testing.T) {\n+\tp := parseProductRow(\"ID\", \"n\", \"d\", \"pic\", \"USD\", \" a , b \", 1, 0)\n+\tif len(p.Categories) != 2 || p.Categories[0] != \"a\" || p.Categories[1] != \"b\" {\n+\t\tt.Fatalf(\"categories = %q\", p.Categories)\n+\t}\n+}\n"
+  }
+ ]
+}

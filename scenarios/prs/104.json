@@ -1,0 +1,23 @@
+{
+ "number": 104,
+ "title": "Warm product image cache at startup",
+ "body": "Preloads thumbnails into memory so the first requests after a deploy are fast.",
+ "author": "dana-k",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/cache.go",
+   "status": "added",
+   "additions": 16,
+   "deletions": 0,
+   "patch": "@@ -0,0 +1,16 @@\n+package main\n+\n+// imageCache holds preloaded thumbnail buffers.\n+var imageCache [][]byte\n+\n+// warmImageCache preloads 64 thumbnail buffers of 1 MiB each.\n+func warmImageCache() {\n+\tfor i := 0; i < 64; i++ {\n+\t\tbuf := make([]byte, 1<<20)\n+\t\tfor j := range buf {\n+\t\t\tbuf[j] = byte(i + j)\n+\t\t}\n+\t\timageCache = append(imageCache, buf)\n+\t}\n+\tlogger.Info(\"image cache warmed\")\n+}\n"
+  },
+  {
+   "path": "src/product-catalog/main.go",
+   "status": "modified",
+   "additions": 2,
+   "deletions": 0,
+   "patch": "@@ -178,6 +178,8 @@ func main() {\n \t\t}()\n \t}\n \n+\twarmImageCache()\n+\n \tsvc := &productCatalog{}\n \tvar port string\n \tmustMapEnv(&port, \"PRODUCT_CATALOG_PORT\")\n"
+  }
+ ]
+}

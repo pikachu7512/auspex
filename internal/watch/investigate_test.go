@@ -3,6 +3,7 @@ package watch
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -149,5 +150,32 @@ func TestZombieVerdictIsFenced(t *testing.T) {
 	}
 	if auditCount(t, db, id, "fenced_write_rejected", "") != 1 {
 		t.Fatal("zombie verdict not fenced")
+	}
+}
+
+// A deploy rolled back before this canary started is not an overlapping
+// deploy; one still running is.
+func TestOnlyLiveDeploysOverlap(t *testing.T) {
+	db := testdb.Open(t)
+	ag := &fakeAgent{verdict: badDeployVerdict}
+	r, _, id := pausedWatch(t, db, ag)
+	ctx := context.Background()
+	var created time.Time
+	db.QueryRow(ctx, `SELECT created_at FROM watches WHERE id = $1`, id).Scan(&created)
+	// Earlier deploy, rolled back 1 minute before this watch was created.
+	db.Exec(ctx, `INSERT INTO watches (service, namespace, rollout, sha, state, created_at, state_changed_at)
+		VALUES ('product-catalog', 'otel-demo', 'product-catalog', 'old', 'rolled_back', $1::timestamptz - interval '5 minutes', $1::timestamptz - interval '1 minute')`, created)
+	// Earlier deploy, replaced only after this watch was created (still live then).
+	db.Exec(ctx, `INSERT INTO watches (service, namespace, rollout, sha, state, created_at, state_changed_at)
+		VALUES ('product-catalog', 'otel-demo', 'product-catalog', 'live', 'superseded', $1::timestamptz - interval '3 minutes', $1::timestamptz + interval '30 seconds')`, created)
+
+	stepNow(t, r, id) // -> investigating
+	stepNow(t, r, id) // investigates
+	if len(ag.inputs) != 1 {
+		t.Fatalf("investigations = %d", len(ag.inputs))
+	}
+	got := ag.inputs[0].OtherDeploys
+	if len(got) != 1 || got[0].SHA != "live" || got[0].FinishedAt == nil {
+		t.Fatalf("OtherDeploys = %+v, want only the live one", got)
 	}
 }

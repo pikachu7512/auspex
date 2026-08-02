@@ -1,0 +1,23 @@
+{
+ "number": 107,
+ "title": "Return fresh category data in ListProducts",
+ "body": "Categories were sometimes stale after catalog edits. Re-read them for each listed product.",
+ "author": "li-wei",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/enrich.go",
+   "status": "added",
+   "additions": 25,
+   "deletions": 0,
+   "patch": "@@ -0,0 +1,25 @@\n+package main\n+\n+import (\n+\t\"context\"\n+\t\"strings\"\n+\n+\tpb \"github.com/opentelemetry/opentelemetry-demo/src/product-catalog/genproto/oteldemo\"\n+)\n+\n+// refreshCategories re-reads each product's categories from the database.\n+func refreshCategories(ctx context.Context, products []*pb.Product) error {\n+\tfor _, p := range products {\n+\t\tvar cats string\n+\t\terr := db.QueryRowContext(ctx,\n+\t\t\t`SELECT categories FROM catalog.products WHERE id = $1`, p.Id).Scan(&cats)\n+\t\tif err != nil {\n+\t\t\treturn err\n+\t\t}\n+\t\tp.Categories = nil\n+\t\tfor _, c := range strings.Split(cats, \",\") {\n+\t\t\tp.Categories = append(p.Categories, strings.TrimSpace(c))\n+\t\t}\n+\t}\n+\treturn nil\n+}\n"
+  },
+  {
+   "path": "src/product-catalog/main.go",
+   "status": "modified",
+   "additions": 3,
+   "deletions": 0,
+   "patch": "@@ -371,6 +371,9 @@ func (p *productCatalog) ListProducts(ctx context.Context, req *pb.Empty) (*pb.L\n \n \tstart := time.Now()\n \tproducts, err := loadProductsFromDB(ctx)\n+\tif err == nil {\n+\t\terr = refreshCategories(ctx, products)\n+\t}\n \telapsed := time.Since(start)\n \tlogSlowQuery(ctx, \"ListProducts\", elapsed)\n \tif err != nil {\n"
+  }
+ ]
+}

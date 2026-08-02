@@ -1,0 +1,23 @@
+{
+ "number": 106,
+ "title": "Recycle database connections periodically",
+ "body": "Long-lived connections pile up server-side memory in Postgres. Recycle the pool every 60 queries.",
+ "author": "omar-f",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/main.go",
+   "status": "modified",
+   "additions": 5,
+   "deletions": 0,
+   "patch": "@@ -406,6 +406,11 @@ func (p *productCatalog) GetProduct(ctx context.Context, req *pb.GetProductReque\n \t\treturn nil, status.Error(codes.Internal, msg)\n \t}\n \n+\tif err := checkPool(); err != nil {\n+\t\tspan.SetStatus(otelcodes.Error, err.Error())\n+\t\treturn nil, status.Error(codes.Unavailable, err.Error())\n+\t}\n+\n \tstart := time.Now()\n \tfound, err := getProductFromDB(ctx, req.Id)\n \telapsed := time.Since(start)\n"
+  },
+  {
+   "path": "src/product-catalog/pool.go",
+   "status": "added",
+   "additions": 26,
+   "deletions": 0,
+   "patch": "@@ -0,0 +1,26 @@\n+package main\n+\n+import (\n+\t\"errors\"\n+\t\"sync/atomic\"\n+)\n+\n+// recycleEvery is how many product lookups share a pool generation.\n+const recycleEvery = 60\n+\n+var lookups atomic.Int64\n+\n+var errRecycling = errors.New(\"connection pool recycling, retry the request\")\n+\n+// checkPool counts a lookup and recycles idle connections every\n+// recycleEvery lookups. The lookup that triggers a recycle is refused.\n+func checkPool() error {\n+\tif lookups.Add(1)%recycleEvery != 0 {\n+\t\treturn nil\n+\t}\n+\tif db != nil {\n+\t\tdb.SetMaxIdleConns(0)\n+\t\tdb.SetMaxIdleConns(2)\n+\t}\n+\treturn errRecycling\n+}\n"
+  }
+ ]
+}

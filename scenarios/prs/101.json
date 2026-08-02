@@ -1,0 +1,23 @@
+{
+ "number": 101,
+ "title": "Fail fast when CATALOG_REGION is not configured",
+ "body": "Region-specific pricing is coming next sprint. Until then, refuse to start without a region so we notice misconfigured environments early.",
+ "author": "dana-k",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/README.md",
+   "status": "modified",
+   "additions": 2,
+   "deletions": 0,
+   "patch": "@@ -1,5 +1,7 @@\n # Product Catalog Service\n \n+Requires `CATALOG_REGION` (e.g. `eu-west`).\n+\n When this service is run the output should be similar to the following\n \n ```json\n"
+  },
+  {
+   "path": "src/product-catalog/main.go",
+   "status": "modified",
+   "additions": 8,
+   "deletions": 0,
+   "patch": "@@ -119,6 +119,14 @@ func main() {\n \t\tlogger.Info(\"Shutdown OpenTelemetry SDK\")\n \t}()\n \n+\t// Region-specific pricing needs to know where we run.\n+\tregion := os.Getenv(\"CATALOG_REGION\")\n+\tif region == \"\" {\n+\t\tlogger.Error(\"CATALOG_REGION is not set; refusing to start\")\n+\t\tos.Exit(1)\n+\t}\n+\tlogger.Info(fmt.Sprintf(\"Catalog region: %s\", region))\n+\n \t// Initialize database connection\n \tif err := initDatabase(); err != nil {\n \t\tlogger.Error(fmt.Sprintf(\"Error initializing database: %v\", err))\n"
+  }
+ ]
+}

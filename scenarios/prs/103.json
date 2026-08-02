@@ -1,0 +1,16 @@
+{
+ "number": 103,
+ "title": "Paginate ListProducts query",
+ "body": "Prepares for a larger catalog: ListProducts now reads one page at a time.",
+ "author": "li-wei",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/main.go",
+   "status": "modified",
+   "additions": 5,
+   "deletions": 1,
+   "patch": "@@ -228,7 +228,8 @@ func loadProductsFromDB(ctx context.Context) ([]*pb.Product, error) {\n \t\t       p.price_currency_code, p.price_units, p.price_nanos, p.categories\n \t\tFROM catalog.products p\n \t\tORDER BY p.id\n-\t`)\n+\t\tLIMIT $1 OFFSET $2\n+\t`, listPageSize)\n \tif err != nil {\n \t\treturn nil, fmt.Errorf(\"failed to query products: %w\", err)\n \t}\n@@ -242,6 +243,9 @@ func loadProductsFromDB(ctx context.Context) ([]*pb.Product, error) {\n \treturn products, nil\n }\n \n+// listPageSize is how many products ListProducts returns per page.\n+const listPageSize = 100\n+\n func searchProductsFromDB(ctx context.Context, query string) ([]*pb.Product, error) {\n \tif db == nil {\n \t\treturn nil, fmt.Errorf(\"database connection not initialized\")\n"
+  }
+ ]
+}

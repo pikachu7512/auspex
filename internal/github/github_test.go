@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -35,5 +37,18 @@ func TestPullRequest(t *testing.T) {
 	}
 	if _, err := New("", "").PullRequest(context.Background(), 1); err == nil {
 		t.Fatal("no repo: no error")
+	}
+}
+
+func TestLocalPRs(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "105.json"), []byte(`{"number":105,"title":"Retry reads","author":"sam-r",
+		"files":[{"path":"src/product-catalog/retry.go","status":"modified","additions":30,"deletions":0,"patch":"@@ +1 @@"}]}`), 0o644)
+	pr, err := LocalPRs{Dir: dir}.PullRequest(context.Background(), 105)
+	if err != nil || pr.Title != "Retry reads" || len(pr.Files) != 1 || pr.Files[0].Path != "src/product-catalog/retry.go" {
+		t.Fatalf("PullRequest(105) = %+v, %v", pr, err)
+	}
+	if _, err := (LocalPRs{Dir: dir}).PullRequest(context.Background(), 7); err == nil {
+		t.Fatal("missing PR: want error")
 	}
 }

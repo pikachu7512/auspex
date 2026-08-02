@@ -1,0 +1,23 @@
+{
+ "number": 113,
+ "title": "Remember recently viewed products",
+ "body": "Keeps recent product views in memory for the recommendation experiment.",
+ "author": "li-wei",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/main.go",
+   "status": "modified",
+   "additions": 2,
+   "deletions": 0,
+   "patch": "@@ -430,6 +430,8 @@ func (p *productCatalog) GetProduct(ctx context.Context, req *pb.GetProductReque\n \t\treturn nil, status.Error(codes.Internal, \"failed to query product\")\n \t}\n \n+\trecordView(req.Id)\n+\n \tspan.AddEvent(\"Product Found\")\n \tspan.SetAttributes(\n \t\tattribute.String(\"demo.product.id\", req.Id),\n"
+  },
+  {
+   "path": "src/product-catalog/views.go",
+   "status": "added",
+   "additions": 24,
+   "deletions": 0,
+   "patch": "@@ -0,0 +1,24 @@\n+package main\n+\n+import (\n+\t\"sync\"\n+\t\"time\"\n+)\n+\n+type productView struct {\n+\tid      string\n+\tat      time.Time\n+\tpayload []byte // serialized product, for the experiment\n+}\n+\n+var (\n+\tviewsMu     sync.Mutex\n+\trecentViews []productView\n+)\n+\n+// recordView remembers that a product was viewed.\n+func recordView(id string) {\n+\tviewsMu.Lock()\n+\tdefer viewsMu.Unlock()\n+\trecentViews = append(recentViews, productView{id: id, at: time.Now(), payload: make([]byte, 32<<10)})\n+}\n"
+  }
+ ]
+}

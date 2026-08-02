@@ -1,0 +1,16 @@
+{
+ "number": 120,
+ "title": "Read optional CATALOG_PAGE_SIZE setting",
+ "body": "New optional setting, defaults to 100. Not used yet.",
+ "author": "li-wei",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/main.go",
+   "status": "modified",
+   "additions": 6,
+   "deletions": 0,
+   "patch": "@@ -178,6 +178,12 @@ func main() {\n \t\t}()\n \t}\n \n+\tpageSize := os.Getenv(\"CATALOG_PAGE_SIZE\")\n+\tif pageSize == \"\" {\n+\t\tpageSize = \"100\"\n+\t}\n+\tlogger.Info(fmt.Sprintf(\"Catalog page size: %s\", pageSize))\n+\n \tsvc := &productCatalog{}\n \tvar port string\n \tmustMapEnv(&port, \"PRODUCT_CATALOG_PORT\")\n"
+  }
+ ]
+}

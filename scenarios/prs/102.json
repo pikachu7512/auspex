@@ -1,0 +1,23 @@
+{
+ "number": 102,
+ "title": "Validate product IDs before hitting the database",
+ "body": "Rejects malformed IDs early instead of sending them to Postgres. Product IDs are 10 upper-case letters.",
+ "author": "omar-f",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/main.go",
+   "status": "modified",
+   "additions": 5,
+   "deletions": 0,
+   "patch": "@@ -391,6 +391,11 @@ func (p *productCatalog) GetProduct(ctx context.Context, req *pb.GetProductReque\n \t\tattribute.String(\"demo.product.id\", req.Id),\n \t)\n \n+\tif err := validProductID(req.Id); err != nil {\n+\t\tspan.SetStatus(otelcodes.Error, err.Error())\n+\t\treturn nil, status.Error(codes.Internal, err.Error())\n+\t}\n+\n \t// GetProduct will fail on a specific product when feature flag is enabled\n \tif p.checkProductFailure(ctx, req.Id) {\n \t\tdbErr := errors.New(`pq: could not read block in file \"base/16384/24576\": Input/output error`)\n"
+  },
+  {
+   "path": "src/product-catalog/validate.go",
+   "status": "added",
+   "additions": 20,
+   "deletions": 0,
+   "patch": "@@ -0,0 +1,20 @@\n+package main\n+\n+import (\n+\t\"fmt\"\n+\t\"unicode\"\n+)\n+\n+// validProductID checks that id looks like a catalog product ID: 10\n+// upper-case letters.\n+func validProductID(id string) error {\n+\tif len(id) != 10 {\n+\t\treturn fmt.Errorf(\"invalid product id %q: want 10 characters\", id)\n+\t}\n+\tfor _, r := range id {\n+\t\tif !unicode.IsUpper(r) {\n+\t\t\treturn fmt.Errorf(\"invalid product id %q: unexpected character %q\", id, r)\n+\t\t}\n+\t}\n+\treturn nil\n+}\n"
+  }
+ ]
+}

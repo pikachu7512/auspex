@@ -1,0 +1,23 @@
+{
+ "number": 108,
+ "title": "Periodically refresh the catalog snapshot",
+ "body": "Keeps an in-memory snapshot of the catalog for the upcoming search index. Refreshed every 10 lookups.",
+ "author": "sam-r",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/main.go",
+   "status": "modified",
+   "additions": 2,
+   "deletions": 0,
+   "patch": "@@ -406,6 +406,8 @@ func (p *productCatalog) GetProduct(ctx context.Context, req *pb.GetProductReque\n \t\treturn nil, status.Error(codes.Internal, msg)\n \t}\n \n+\tmaybeRefreshSnapshot(ctx)\n+\n \tstart := time.Now()\n \tfound, err := getProductFromDB(ctx, req.Id)\n \telapsed := time.Since(start)\n"
+  },
+  {
+   "path": "src/product-catalog/refresh.go",
+   "status": "added",
+   "additions": 26,
+   "deletions": 0,
+   "patch": "@@ -0,0 +1,26 @@\n+package main\n+\n+import (\n+\t\"context\"\n+\t\"sync/atomic\"\n+\t\"time\"\n+)\n+\n+var (\n+\trefreshCounter atomic.Int64\n+\tsnapshotSize   atomic.Int64\n+)\n+\n+// maybeRefreshSnapshot refreshes the catalog snapshot on every 10th call,\n+// in the caller's request, with a settle delay so replicas don't refresh\n+// in lockstep.\n+func maybeRefreshSnapshot(ctx context.Context) {\n+\tif refreshCounter.Add(1)%10 != 0 {\n+\t\treturn\n+\t}\n+\ttime.Sleep(500 * time.Millisecond) // settle delay\n+\tproducts, err := loadProductsFromDB(ctx)\n+\tif err == nil {\n+\t\tsnapshotSize.Store(int64(len(products)))\n+\t}\n+}\n"
+  }
+ ]
+}

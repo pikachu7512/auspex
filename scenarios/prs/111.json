@@ -1,0 +1,23 @@
+{
+ "number": 111,
+ "title": "Send product reads to the audit sink",
+ "body": "Compliance asked for an audit trail of product reads. Events go to the audit sink; failures are ignored so the catalog keeps working if the sink is down.",
+ "author": "omar-f",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/audit.go",
+   "status": "added",
+   "additions": 27,
+   "deletions": 0,
+   "patch": "@@ -0,0 +1,27 @@\n+package main\n+\n+import (\n+\t\"bytes\"\n+\t\"context\"\n+\t\"encoding/json\"\n+\t\"net/http\"\n+\t\"time\"\n+)\n+\n+// auditSink receives product-read events.\n+const auditSink = \"http://10.255.255.1:9000/v1/events\"\n+\n+var auditClient = &http.Client{Timeout: 250 * time.Millisecond}\n+\n+// auditRead records that a product was read. Errors are ignored.\n+func auditRead(ctx context.Context, productID string) {\n+\tbody, _ := json.Marshal(map[string]any{\"event\": \"product_read\", \"product_id\": productID, \"at\": time.Now()})\n+\treq, err := http.NewRequestWithContext(ctx, http.MethodPost, auditSink, bytes.NewReader(body))\n+\tif err != nil {\n+\t\treturn\n+\t}\n+\treq.Header.Set(\"Content-Type\", \"application/json\")\n+\tif resp, err := auditClient.Do(req); err == nil {\n+\t\tresp.Body.Close()\n+\t}\n+}\n"
+  },
+  {
+   "path": "src/product-catalog/main.go",
+   "status": "modified",
+   "additions": 2,
+   "deletions": 0,
+   "patch": "@@ -430,6 +430,8 @@ func (p *productCatalog) GetProduct(ctx context.Context, req *pb.GetProductReque\n \t\treturn nil, status.Error(codes.Internal, \"failed to query product\")\n \t}\n \n+\tauditRead(ctx, req.Id)\n+\n \tspan.AddEvent(\"Product Found\")\n \tspan.SetAttributes(\n \t\tattribute.String(\"demo.product.id\", req.Id),\n"
+  }
+ ]
+}

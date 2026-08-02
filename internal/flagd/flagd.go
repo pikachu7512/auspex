@@ -129,3 +129,22 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	}
 	return json.Unmarshal(b, out)
 }
+
+// Set sets flag's default variant (used by the week-9 scenarios to start a
+// traffic spike). Not used by Auspex itself, which only turns flags off.
+func (c *Client) Set(ctx context.Context, flag, variant string) error {
+	var doc map[string]any
+	if err := c.do(ctx, http.MethodGet, "/api/read", nil, &doc); err != nil {
+		return err
+	}
+	flags, _ := doc["flags"].(map[string]any)
+	def, ok := flags[flag].(map[string]any)
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrUnknownFlag, flag)
+	}
+	if variants, _ := def["variants"].(map[string]any); variants[variant] == nil {
+		return fmt.Errorf("flag %q has no variant %q", flag, variant)
+	}
+	def["defaultVariant"] = variant
+	return c.do(ctx, http.MethodPost, "/api/write", map[string]any{"data": doc}, nil)
+}

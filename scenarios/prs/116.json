@@ -1,0 +1,16 @@
+{
+ "number": 116,
+ "title": "Document the product catalog schema",
+ "body": "Docs only.",
+ "author": "li-wei",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/README.md",
+   "status": "modified",
+   "additions": 2,
+   "deletions": 0,
+   "patch": "@@ -1,5 +1,7 @@\n # Product Catalog Service\n \n+Products live in `catalog.products` (id, name, description, picture, price_currency_code, price_units, price_nanos, categories).\n+\n When this service is run the output should be similar to the following\n \n ```json\n"
+  }
+ ]
+}

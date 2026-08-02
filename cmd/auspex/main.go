@@ -204,11 +204,14 @@ func newInvestigator(log *slog.Logger, db *pgxpool.Pool, metrics *prom.Client, t
 	if repo := os.Getenv("AUSPEX_GITHUB_REPO"); repo != "" {
 		b.Code = github.New(repo, os.Getenv("GITHUB_TOKEN"))
 	}
+	if dir := os.Getenv("AUSPEX_PR_DIR"); dir != "" {
+		b.Code = github.LocalPRs{Dir: dir} // local scenario PRs (week 9) instead of GitHub
+	}
 	if tickets != nil {
 		b.Tickets = tickets
 	}
 	log.Info("AI investigation on", "model", agent.DefaultModel, "ambiguous_model", agent.AmbiguousModel,
-		"github_repo", os.Getenv("AUSPEX_GITHUB_REPO"))
+		"github_repo", os.Getenv("AUSPEX_GITHUB_REPO"), "pr_dir", os.Getenv("AUSPEX_PR_DIR"))
 	return &agent.Investigator{Messages: &client.Beta.Messages, Backends: b, Log: log}
 }
 

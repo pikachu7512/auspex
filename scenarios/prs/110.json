@@ -1,0 +1,16 @@
+{
+ "number": 110,
+ "title": "Tidy ListProducts log message",
+ "body": "Wording only.",
+ "author": "li-wei",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/main.go",
+   "status": "modified",
+   "additions": 1,
+   "deletions": 1,
+   "patch": "@@ -381,7 +381,7 @@ func (p *productCatalog) ListProducts(ctx context.Context, req *pb.Empty) (*pb.L\n \tspan.SetAttributes(\n \t\tattribute.Int(\"demo.product.count\", len(products)),\n \t)\n-\tlogger.InfoContext(ctx, fmt.Sprintf(\"Listed %d products in %d ms\", len(products), elapsed.Milliseconds()))\n+\tlogger.InfoContext(ctx, fmt.Sprintf(\"ListProducts returned %d products in %d ms\", len(products), elapsed.Milliseconds()))\n \treturn &pb.ListProductsResponse{Products: products}, nil\n }\n \n"
+  }
+ ]
+}

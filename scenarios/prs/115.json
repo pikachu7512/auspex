@@ -1,0 +1,16 @@
+{
+ "number": 115,
+ "title": "Clearer log message for found products",
+ "body": "Log wording only.",
+ "author": "omar-f",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/main.go",
+   "status": "modified",
+   "additions": 1,
+   "deletions": 1,
+   "patch": "@@ -438,7 +438,7 @@ func (p *productCatalog) GetProduct(ctx context.Context, req *pb.GetProductReque\n \n \tlogger.LogAttrs(\n \t\tctx,\n-\t\tslog.LevelInfo, fmt.Sprintf(\"Product found: %s (%s) in %d ms\", found.Name, req.Id, elapsed.Milliseconds()),\n+\t\tslog.LevelInfo, fmt.Sprintf(\"GetProduct %s (%s) took %d ms\", found.Name, req.Id, elapsed.Milliseconds()),\n \t\tslog.String(\"demo.product.name\", found.Name),\n \t\tslog.String(\"demo.product.id\", req.Id),\n \t)\n"
+  }
+ ]
+}

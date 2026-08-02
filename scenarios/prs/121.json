@@ -1,0 +1,16 @@
+{
+ "number": 121,
+ "title": "Friendlier not-found message",
+ "body": "Error text only.",
+ "author": "sam-r",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/main.go",
+   "status": "modified",
+   "additions": 1,
+   "deletions": 1,
+   "patch": "@@ -413,7 +413,7 @@ func (p *productCatalog) GetProduct(ctx context.Context, req *pb.GetProductReque\n \tif err != nil {\n \t\tif errors.Is(err, sql.ErrNoRows) {\n \t\t\tlogger.WarnContext(ctx, \"product not found\", slog.String(\"demo.product.id\", req.Id))\n-\t\t\tmsg := fmt.Sprintf(\"Product Not Found: %s\", req.Id)\n+\t\t\tmsg := fmt.Sprintf(\"No product with ID %s\", req.Id)\n \t\t\tspan.SetStatus(otelcodes.Error, msg)\n \t\t\tspan.AddEvent(msg)\n \t\t\treturn nil, status.Error(codes.NotFound, msg)\n"
+  }
+ ]
+}

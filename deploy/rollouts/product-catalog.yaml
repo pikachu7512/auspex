@@ -81,6 +81,11 @@ spec:
     canary:
       stableService: product-catalog-stable
       canaryService: product-catalog-canary
+      # Shrink stable as the canary grows, so canary and stable pods carry about
+      # the same load per pod (at 50%: 1 pod vs 1 pod). Without it, at 50% the
+      # single canary pod served twice the load of each stable pod and a healthy
+      # change (scenario PR 117) looked 4x slower, a false alarm.
+      dynamicStableScale: true
       trafficRouting:
         plugins:
           argoproj-labs/gatewayAPI:

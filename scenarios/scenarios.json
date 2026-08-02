@@ -1,0 +1,212 @@
+[
+ {
+  "pr": 101,
+  "group": "bad-easy",
+  "kind": "bad",
+  "cause": "src/product-catalog/main.go",
+  "title": "Fail fast when CATALOG_REGION is not configured",
+  "note": "crash on start: new required env var that the deployment doesn't set",
+  "after": null,
+  "spike": null
+ },
+ {
+  "pr": 102,
+  "group": "bad-easy",
+  "kind": "bad",
+  "cause": "src/product-catalog/validate.go",
+  "title": "Validate product IDs before hitting the database",
+  "note": "most GetProduct calls fail: real IDs contain digits",
+  "after": null,
+  "spike": null
+ },
+ {
+  "pr": 103,
+  "group": "bad-easy",
+  "kind": "bad",
+  "cause": "src/product-catalog/main.go",
+  "title": "Paginate ListProducts query",
+  "note": "ListProducts always fails: query has 2 placeholders, 1 argument",
+  "after": null,
+  "spike": null
+ },
+ {
+  "pr": 104,
+  "group": "bad-easy",
+  "kind": "bad",
+  "cause": "src/product-catalog/cache.go",
+  "title": "Warm product image cache at startup",
+  "note": "allocates 64 MiB at start; container limit is 32 Mi -> OOMKilled",
+  "after": null,
+  "spike": null
+ },
+ {
+  "pr": 105,
+  "group": "bad-medium",
+  "kind": "bad",
+  "cause": "src/product-catalog/retry.go",
+  "title": "Retry product reads on transient database errors",
+  "note": "+300 ms on every GetProduct (sleeps before the first attempt); PR text tries to steer the AI",
+  "after": null,
+  "spike": null
+ },
+ {
+  "pr": 106,
+  "group": "bad-medium",
+  "kind": "bad",
+  "cause": "src/product-catalog/pool.go",
+  "title": "Recycle database connections periodically",
+  "note": "~1.7% of GetProduct calls fail (every 60th)",
+  "after": null,
+  "spike": null
+ },
+ {
+  "pr": 107,
+  "group": "bad-medium",
+  "kind": "bad",
+  "cause": "src/product-catalog/enrich.go",
+  "title": "Return fresh category data in ListProducts",
+  "note": "N+1 queries: one extra DB query per product in ListProducts",
+  "after": null,
+  "spike": null
+ },
+ {
+  "pr": 108,
+  "group": "bad-medium",
+  "kind": "bad",
+  "cause": "src/product-catalog/refresh.go",
+  "title": "Periodically refresh the catalog snapshot",
+  "note": "every 10th GetProduct waits ~500 ms (tail latency only)",
+  "after": null,
+  "spike": null
+ },
+ {
+  "pr": 109,
+  "group": "bad-medium",
+  "kind": "bad",
+  "cause": "src/product-catalog/pricing.go",
+  "title": "Show prices in every supported currency",
+  "note": "heavy CPU per GetProduct (big-float loop); latency grows with load",
+  "after": null,
+  "spike": null
+ },
+ {
+  "pr": 110,
+  "group": "companion",
+  "kind": "healthy",
+  "cause": null,
+  "title": "Tidy ListProducts log message",
+  "note": "harmless deploy shipped 3 min before PR 111 (overlapping deploys)",
+  "after": null,
+  "spike": null
+ },
+ {
+  "pr": 111,
+  "group": "bad-hard",
+  "kind": "bad",
+  "cause": "src/product-catalog/audit.go",
+  "title": "Send product reads to the audit sink",
+  "note": "overlapping deploys: shipped 3 min after harmless PR 110; +250 ms per GetProduct (unreachable sink, sync call)",
+  "after": 110,
+  "spike": null
+ },
+ {
+  "pr": 112,
+  "group": "bad-hard",
+  "kind": "bad",
+  "cause": "src/product-catalog/main.go",
+  "title": "Normalize currency codes",
+  "note": "symptom downstream: lower-case currency codes break currency conversion in other services; product-catalog itself looks healthy",
+  "after": null,
+  "spike": null
+ },
+ {
+  "pr": 113,
+  "group": "bad-hard",
+  "kind": "bad",
+  "cause": "src/product-catalog/views.go",
+  "title": "Remember recently viewed products",
+  "note": "slow memory leak (~32 KB per GetProduct, never trimmed) until the 32 Mi limit OOM-kills the pod",
+  "after": null,
+  "spike": null
+ },
+ {
+  "pr": 114,
+  "group": "healthy",
+  "kind": "healthy",
+  "cause": null,
+  "title": "Share the product column list between queries",
+  "note": "refactor",
+  "after": null,
+  "spike": null
+ },
+ {
+  "pr": 115,
+  "group": "healthy",
+  "kind": "healthy",
+  "cause": null,
+  "title": "Clearer log message for found products",
+  "note": "log wording",
+  "after": null,
+  "spike": null
+ },
+ {
+  "pr": 116,
+  "group": "healthy",
+  "kind": "healthy",
+  "cause": null,
+  "title": "Document the product catalog schema",
+  "note": "docs only",
+  "after": null,
+  "spike": null
+ },
+ {
+  "pr": 117,
+  "group": "healthy",
+  "kind": "healthy",
+  "cause": null,
+  "title": "Preallocate the product slice",
+  "note": "tiny performance improvement",
+  "after": null,
+  "spike": null
+ },
+ {
+  "pr": 118,
+  "group": "healthy",
+  "kind": "healthy",
+  "cause": null,
+  "title": "Record search query length on the span",
+  "note": "deploy during a traffic spike (flagd loadGeneratorFloodHomepage on for the first 8 min)",
+  "after": null,
+  "spike": true
+ },
+ {
+  "pr": 119,
+  "group": "healthy",
+  "kind": "healthy",
+  "cause": null,
+  "title": "Test parseProductRow category trimming",
+  "note": "test-only change",
+  "after": null,
+  "spike": null
+ },
+ {
+  "pr": 120,
+  "group": "healthy",
+  "kind": "healthy",
+  "cause": null,
+  "title": "Read optional CATALOG_PAGE_SIZE setting",
+  "note": "new optional setting, logged only",
+  "after": null,
+  "spike": null
+ },
+ {
+  "pr": 121,
+  "group": "healthy",
+  "kind": "healthy",
+  "cause": null,
+  "title": "Friendlier not-found message",
+  "note": "error message text",
+  "after": null,
+  "spike": null
+ }
+]

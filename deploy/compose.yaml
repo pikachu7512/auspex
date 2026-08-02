@@ -44,9 +44,11 @@ services:
       PROMETHEUS_URL: http://auspex-control-plane:30090
       JAEGER_URL: http://auspex-control-plane:30080/jaeger/ui
       FLAGD_UI_URL: http://auspex-control-plane:30080/feature
+      AUSPEX_PR_DIR: /prs # week-9 scenario PRs (scenarios/prs), read by get_diff
       AUSPEX_FAILPOINT: ${AUSPEX_FAILPOINT:-} # chaos only, e.g. after-save
     volumes:
       - ./kind/kubeconfig.internal:/kube/config:ro
+      - ../scenarios/prs:/prs:ro
     networks: [default, kind]
     ports: ["8081:8081"]
     restart: "no"

@@ -1,0 +1,16 @@
+{
+ "number": 118,
+ "title": "Record search query length on the span",
+ "body": "Adds an attribute to help tune search.",
+ "author": "dana-k",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/main.go",
+   "status": "modified",
+   "additions": 1,
+   "deletions": 0,
+   "patch": "@@ -460,6 +460,7 @@ func (p *productCatalog) SearchProducts(ctx context.Context, req *pb.SearchProdu\n \n \tspan.SetAttributes(\n \t\tattribute.Int(\"demo.product.search.count\", len(result)),\n+\t\tattribute.Int(\"demo.product.search.query_length\", len(req.Query)),\n \t)\n \tlogger.InfoContext(ctx, fmt.Sprintf(\"Search returned %d products in %d ms\", len(result), elapsed.Milliseconds()),\n \t\tslog.Int(\"demo.product.search.count\", len(result)),\n"
+  }
+ ]
+}

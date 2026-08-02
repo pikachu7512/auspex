@@ -1,0 +1,16 @@
+{
+ "number": 112,
+ "title": "Normalize currency codes",
+ "body": "Store and return currency codes in one consistent form.",
+ "author": "sam-r",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/main.go",
+   "status": "modified",
+   "additions": 1,
+   "deletions": 1,
+   "patch": "@@ -342,7 +342,7 @@ func parseProductRow(id, name, description, picture, currencyCode, categoriesStr\n \t\tDescription: description,\n \t\tPicture:     picture,\n \t\tPriceUsd: &pb.Money{\n-\t\t\tCurrencyCode: currencyCode,\n+\t\t\tCurrencyCode: strings.ToLower(currencyCode),\n \t\t\tUnits:        units,\n \t\t\tNanos:        nanos,\n \t\t},\n"
+  }
+ ]
+}

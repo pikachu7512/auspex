@@ -1,0 +1,16 @@
+{
+ "number": 114,
+ "title": "Share the product column list between queries",
+ "body": "Refactor: the three queries now use one column list. No behaviour change.",
+ "author": "dana-k",
+ "merged_at": "",
+ "files": [
+  {
+   "path": "src/product-catalog/main.go",
+   "status": "modified",
+   "additions": 5,
+   "deletions": 2,
+   "patch": "@@ -276,8 +276,7 @@ func getProductFromDB(ctx context.Context, productID string) (*pb.Product, error\n \n \t// Query single product by ID\n \trow := db.QueryRowContext(ctx, `\n-\t\tSELECT p.id, p.name, p.description, p.picture, \n-\t\t       p.price_currency_code, p.price_units, p.price_nanos, p.categories\n+\t\tSELECT ` + productColumns + `\n \t\tFROM catalog.products p\n \t\tWHERE p.id = $1\n \t`, productID)\n@@ -296,6 +295,10 @@ func getProductFromDB(ctx context.Context, productID string) (*pb.Product, error\n \treturn parseProductRow(id, name, description, picture, currencyCode, categoriesStr, units, nanos), nil\n }\n \n+// productColumns is the column list every product query selects.\n+const productColumns = `p.id, p.name, p.description, p.picture,\n+\t\t       p.price_currency_code, p.price_units, p.price_nanos, p.categories`\n+\n func getProductsFromRows(ctx context.Context, rows *sql.Rows) ([]*pb.Product, error) {\n \tvar products []*pb.Product\n \n"
+  }
+ ]
+}

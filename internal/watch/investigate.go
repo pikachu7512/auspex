@@ -96,16 +96,26 @@ func (r *Runner) agentInput(ctx context.Context, w Watch) (agent.Input, error) {
 		return in, err
 	}
 
+	// Overlapping deploys: within 30 minutes, and not already finished
+	// (rolled back, promoted, replaced) when this one started. A deploy that
+	// was rolled back before this canary existed is no longer running, so
+	// it can't explain this canary (seen in the week-9 runs: back-to-back
+	// scenarios all looked "overlapping", switched to Sonnet, and one
+	// verdict blamed the previous, already rolled-back PR).
 	rows, err = r.DB.Query(ctx, `
-		SELECT id, service, pr, sha, state, created_at FROM watches
-		WHERE id <> $1 AND created_at BETWEEN $2::timestamptz - interval '30 minutes' AND $2::timestamptz + interval '30 minutes'
+		SELECT id, service, pr, sha, state, created_at,
+		       CASE WHEN state IN ('healthy', 'rolled_back', 'flag_off', 'superseded') THEN state_changed_at END
+		FROM watches
+		WHERE id <> $1
+		  AND created_at BETWEEN $2::timestamptz - interval '30 minutes' AND $2::timestamptz + interval '30 minutes'
+		  AND NOT (state IN ('healthy', 'rolled_back', 'flag_off', 'superseded') AND state_changed_at < $2::timestamptz)
 		ORDER BY created_at`, w.ID, w.CreatedAt)
 	if err != nil {
 		return in, err
 	}
 	in.OtherDeploys, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (agent.Deploy, error) {
 		var d agent.Deploy
-		err := row.Scan(&d.WatchID, &d.Service, &d.PR, &d.SHA, &d.State, &d.CreatedAt)
+		err := row.Scan(&d.WatchID, &d.Service, &d.PR, &d.SHA, &d.State, &d.CreatedAt, &d.FinishedAt)
 		return d, err
 	})
 	return in, err

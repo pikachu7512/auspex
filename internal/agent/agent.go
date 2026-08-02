@@ -41,7 +41,7 @@ type Input struct {
 	CreatedAt                   time.Time // when the deploy webhook arrived
 	PauseReason                 string
 	Checks                      []Check  // latest checks, oldest first
-	OtherDeploys                []Deploy // other deploys within 30 minutes
+	OtherDeploys                []Deploy // other deploys within 30 minutes whose canary was live while this one ran
 }
 
 // Check is one saved canary check, as the agent sees it.
@@ -65,6 +65,9 @@ type Deploy struct {
 	SHA       string    `json:"sha"`
 	State     string    `json:"state"`
 	CreatedAt time.Time `json:"created_at"`
+	// FinishedAt is when the watch ended (rolled back, promoted, replaced),
+	// nil while it is still running.
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
 
 // Messages is the part of the Anthropic client the agent uses

@@ -22,3 +22,4 @@ kubeconfig*
 # compiled binary from a plain `go build` in the repo root
 /auspex
 /Auspex
+scenarios/work/

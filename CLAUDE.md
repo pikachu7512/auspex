@@ -231,7 +231,39 @@ Done:
     click; Argo sent all traffic to stable. Product-catalog restored to Healthy afterwards.
   - Not run live yet: Turn off flag, Resume, real Slack buttons, Linear.
 
+- **Week 9 done (2026-12-13): 20 scenarios run. Final: 9/12 bad caught, 0/8 false alarms, median 5 min to pause,
+  right PR 9/9 when caught, PR+file 7/12; threshold rule 4/12.** Misses: 107, 109 (load-dependent, ran before
+  `dynamicStableScale`; a re-run of those two under the fix is still open), 112 (symptom downstream only).
+  113–121 re-run with `dynamicStableScale`; the Mac slept 4.5 h mid-run (lid closed, 16:48) → 117–121 re-run again.
+  - `scenarios/make_prs.py`: PRs 101–121 as branches of a sparse demo clone (`scenarios/work/otel-demo`,
+    git-ignored) + `scenarios/prs/*.json` + `scenarios/scenarios.json`. `scenarios/build.sh`: cross-compiled
+    binary over the demo image, `kind load` (images `auspex-scenario/product-catalog:pr-N`).
+  - `github.LocalPRs` + `AUSPEX_PR_DIR=/prs` (compose mounts `scenarios/prs`) back get_diff.
+  - `cmd/scenarios run|report`: ship → webhook → wait → collect → signed rollback click → stable image back;
+    results in `scenarios/results/results.jsonl`, table in `docs/results.md`. See `scenarios/README.md`.
+  - Smoke run PR 101 (crash on start): paused 60 s after canary start, Haiku named PR 101 + main.go, $0.0015.
+  - Overlap fix: recent deploys that had already finished before a watch started no longer count as overlapping
+    (first run used Sonnet and blamed PR 101 for PR 102).
+  - First full run (04:13–05:29) is invalid: every canary, healthy ones too, crash-looped (DB ping "connection reset").
+    Cause: Linkerd's control plane had restarted, and astronomy-db's old proxy kept dialing the dead policy-controller
+    IP, resetting every **new** inbound connection (existing ones kept working). Fixed with `kubectl -n otel-demo
+    rollout restart` of every deployment (product-catalog excluded). Lesson: after any Linkerd restart, restart the
+    meshed workloads too. The demo logs only via OTel, so the error was found with a diagnostic build logging to stdout.
+    Old results kept in `scenarios/work/results-broken-mesh-run.jsonl`. The run also died on a flagd UI timeout at PR 118
+    → runner now retries a failed scenario once, then skips it.
+  - Clean run (11:36–15:10): 101–116 done; bad deploys caught 9/12 (missed 107 N+1, 109 CPU, 112 downstream);
+    healthy 114–116 ok, but **117 false alarm at the 50 % step** (1 canary pod vs 2 stable pods → per-pod load 2×).
+    Fixed with Argo `dynamicStableScale: true`; run stopped, results saved as
+    `scenarios/results/results-before-dynamic-scale.jsonl`; 113–121 re-run from 15:17 (log `scenarios/work/run.log`).
+  - (history) Clean full run started 2026-12-13 11:36 (log `scenarios/work/run.log`, ~6 h). Jaeger often answers 504 to
+    the agent's trace queries.
+  - User's instructions (2026-12-13): when week 9 is done, report the results, then do week 10 without asking.
+    Commit week 9 at week-8 date + 11 + rand(0,1) days and week 10 at week-9 date + 11 + rand(0,1) days
+    (author = committer date, no Claude attribution), then push both to origin main without asking
+    (the week-8 commit goes up with them). Week 10 = README + diagrams only: **no demo-video script** (user, 2026-12-13).
+
 Next:
+0. Optional: re-run 107 and 109 under `dynamicStableScale` (~45 min) and regenerate `docs/results.md`.
 1. Optional live runs: Resume and Turn off flag (`make hook FLAG=...`, `make click DECISION=flag_off`).
 2. User's Slack app (Socket Mode, bot scopes chat:write + channels:history, app token connections:write,
    interactivity on) and Linear key + team ID, then the same run with real buttons.
