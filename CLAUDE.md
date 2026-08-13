@@ -42,7 +42,7 @@ overlapping deploys make blame ambiguous.
 | 7 | AI agent: 8 tools, verdict, blame | |
 | 8 | Slack and actions: buttons, rollback, Linear | |
 | 9 | Scenarios and results: 20 scenarios, results table | |
-| 10 | Ship it: README, diagrams, demo video | Shipped |
+| 10 | Ship it: README, diagrams, demo video (video: user, no script) | Shipped |
 
 ## Status (as of 2026-12-12)
 
@@ -62,8 +62,9 @@ Done:
   same value); no Claude attribution lines in commits (user's instruction). History
   (all shifted back 3 months on 2026-12-12): ae4be2b weeks 1–3 (2026-06-16 02:35:41),
   6a74a5f week 4 (06-21 13:00:42), 49e256d week 5 (06-26 16:35:24), e533074 week 6
-  (07-04 21:33:24), 0475561 week 7 (07-15 11:27:00), week 8 (07-21 23:31:07), all +05:30. Weeks 1–7
-  pushed to GitHub (force push after the week-5 date change). Remote: https://github.com/pikachu7512/auspex (private), gh logged in
+  (07-04 21:33:24), 0475561 week 7 (07-15 11:27:00), ebb8917 week 8 (07-21 23:31:07), 9367863 week 9
+  (08-02 09:06:50), week 10 (08-13 19:41:00), all +05:30. Weeks 1–10 pushed to GitHub on 2026-12-13
+  (earlier force push after the week-5 date change). Remote: https://github.com/pikachu7512/auspex (private), gh logged in
   as pikachu7512.
 - OrbStack 2.2.5 installed (Docker 29.8.2), VM memory capped at 9 GB
   (`orbctl config set memory_mib 9216`). `docker` is at /usr/local/bin.
@@ -231,6 +232,8 @@ Done:
     click; Argo sent all traffic to stable. Product-catalog restored to Healthy afterwards.
   - Not run live yet: Turn off flag, Resume, real Slack buttons, Linear.
 
+- **Week 10 done (2026-12-13): README rewritten (results, fault tolerance, honest limits) and
+  `docs/diagrams.md` (architecture, state machine, takeover + fencing, investigation; Mermaid).**
 - **Week 9 done (2026-12-13): 20 scenarios run. Final: 9/12 bad caught, 0/8 false alarms, median 5 min to pause,
   right PR 9/9 when caught, PR+file 7/12; threshold rule 4/12.** Misses: 107, 109 (load-dependent, ran before
   `dynamicStableScale`; a re-run of those two under the fix is still open), 112 (symptom downstream only).
